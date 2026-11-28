@@ -73,7 +73,8 @@ export const StepConfigPage: React.FC<StepConfigPageProps> = ({
         <span className="stamp stamp-blue" style={{ width: "fit-content" }}>STEP 02 / 03</span>
         <h1 className="stage-title">选择 AI 自主构思主题与导出规格</h1>
         <p className="stage-desc">
-          以下 5 套方案由 AI 根据《{job.title}》（{formatSec(job.duration)} / {job.lyrics.length} 句歌词）现场自主构思。选定后直接进入后台排队生成。
+          以下 5 套方案由 AI 根据《{job.title}》（{formatSec(job.duration)} / {job.lyrics.length} 句
+          {job.lyrics_source === "asr" ? " ASR 自动歌词" : "手动歌词"}）现场自主构思。选定后直接进入后台排队生成。
         </p>
       </div>
 

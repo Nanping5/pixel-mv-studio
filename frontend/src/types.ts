@@ -66,6 +66,9 @@ export interface JobRecord {
   bpm_candidates: [number, number][];
   waveform?: number[];
   lyrics: { start: number; end: number; text: string }[];
+  lyrics_source?: "manual" | "asr";
+  asr_provider?: string | null;
+  asr_model?: string | null;
   suggested_themes: ThemeOption[];
   theme_id: string | null;
   theme_name: string | null;
@@ -83,6 +86,9 @@ export interface HealthInfo {
   ok: boolean;
   llm_harness_enabled: boolean;
   llm_model: string;
+  asr_enabled: boolean;
+  asr_provider?: string | null;
+  asr_model?: string | null;
   limits: {
     max_upload_mb: number;
     max_duration_sec: number;
