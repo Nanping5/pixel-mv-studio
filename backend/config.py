@@ -49,6 +49,20 @@ LLM_MODEL = os.environ.get("LLM_MODEL", "gpt-4o-mini").strip()
 LLM_TIMEOUT_SEC = float(os.environ.get("LLM_TIMEOUT_SEC", "120"))
 ANTHROPIC_VERSION = os.environ.get("ANTHROPIC_VERSION", "2023-06-01").strip()
 
+# Cloud ASR (OpenAI-compatible transcription API; Groq Whisper by default).
+# The key is read only from the process environment and is never persisted or returned by the API.
+ASR_ENABLED = os.environ.get("ASR_ENABLED", "1").strip().lower() in ("1", "true", "yes", "on")
+ASR_PROVIDER = os.environ.get("ASR_PROVIDER", "groq").strip() or "groq"
+ASR_API_KEY = os.environ.get("ASR_API_KEY", "").strip()
+if not ASR_API_KEY and ASR_PROVIDER.lower() == "groq":
+    ASR_API_KEY = os.environ.get("GROQ_API_KEY", "").strip()
+ASR_BASE_URL = os.environ.get("ASR_BASE_URL", "https://api.groq.com/openai/v1").rstrip("/")
+ASR_MODEL = os.environ.get("ASR_MODEL", "whisper-large-v3-turbo").strip()
+ASR_TIMEOUT_SEC = float(os.environ.get("ASR_TIMEOUT_SEC", "120"))
+ASR_LANGUAGE = os.environ.get("ASR_LANGUAGE", "").strip()
+ASR_PROMPT = os.environ.get("ASR_PROMPT", "").strip()
+ASR_CONFIGURED = bool(ASR_ENABLED and ASR_API_KEY)
+
 
 def discover_skill_dir() -> Path:
     candidates = [

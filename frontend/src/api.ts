@@ -56,10 +56,10 @@ export function fetchJob(jobId: string): Promise<JobRecord> {
   return apiJson<JobRecord>(`/api/jobs/${jobId}`);
 }
 
-export function uploadTrack(audio: File, lrc: File): Promise<JobRecord> {
+export function uploadTrack(audio: File, lrc: File | null): Promise<JobRecord> {
   const fd = new FormData();
   fd.append("audio", audio);
-  fd.append("lrc", lrc);
+  if (lrc) fd.append("lrc", lrc);
   return apiJson<JobRecord>("/api/jobs/upload", { method: "POST", body: fd });
 }
 

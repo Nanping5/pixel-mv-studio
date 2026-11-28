@@ -10,6 +10,9 @@ from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from .config import (
+    ASR_CONFIGURED,
+    ASR_MODEL,
+    ASR_PROVIDER,
     DEFAULT_PIXEL_FONT,
     FILE_TTL_SECONDS,
     FRONTEND_DIR,
@@ -62,6 +65,9 @@ def health():
         "llm_protocol": LLM_PROTOCOL,
         "llm_protocol_name": LLM_PROTOCOL_NAME,
         "llm_model": LLM_MODEL if LLM_API_KEY else "UNCONFIGURED",
+        "asr_enabled": ASR_CONFIGURED,
+        "asr_provider": ASR_PROVIDER if ASR_CONFIGURED else None,
+        "asr_model": ASR_MODEL if ASR_CONFIGURED else None,
         "limits": {
             "max_upload_mb": MAX_UPLOAD_MB,
             "max_duration_sec": int(MAX_AUDIO_DURATION_SEC),
@@ -86,34 +92,32 @@ def list_device_jobs(x_device_id: str | None = Header(default=None)):
 @app.post("/api/jobs/upload")
 async def upload_audio(
     audio: UploadFile = File(...),
-    lrc: UploadFile = File(...),
+    lrc: UploadFile | None = File(default=None),
     x_device_id: str | None = Header(default=None),
 ):
-    """Step 1: Upload audio + required .lrc lyrics -> extract BPM & AI autonomous theme ideation."""
+    """Step 1: Upload audio with optional LRC; missing LRC is transcribed by cloud ASR."""
     device_id = _validate_device_id(x_device_id)
     if db.count_active_device_renders(device_id) >= 1:
         raise HTTPException(status_code=409, detail="当前设备已有正在生成中的视频任务（每设备最多并行 1 个），请等待其完成后再新建任务。")
     if not audio.filename:
         raise HTTPException(status_code=400, detail="请上传音频文件。")
-    if not lrc.filename:
-        raise HTTPException(status_code=400, detail="请同时上传 .LRC 歌词文件。")
     audio_bytes = await audio.read()
     if len(audio_bytes) < 1024:
         raise HTTPException(status_code=400, detail="音频文件为空或损坏。")
 
-    raw_lrc = await lrc.read()
-    if not raw_lrc.strip():
-        raise HTTPException(status_code=400, detail=".LRC 歌词文件内容为空。")
-
     lrc_text = None
-    for enc in ("utf-8-sig", "utf-8", "gb18030"):
-        try:
-            lrc_text = raw_lrc.decode(enc)
-            break
-        except UnicodeDecodeError:
-            continue
-    if not lrc_text:
-        raise HTTPException(status_code=400, detail=".LRC 歌词文件编码无法识别，请使用 UTF-8 编码。")
+    if lrc is not None and lrc.filename:
+        raw_lrc = await lrc.read()
+        if not raw_lrc.strip():
+            raise HTTPException(status_code=400, detail=".LRC 歌词文件内容为空。")
+        for enc in ("utf-8-sig", "utf-8", "gb18030"):
+            try:
+                lrc_text = raw_lrc.decode(enc)
+                break
+            except UnicodeDecodeError:
+                continue
+        if not lrc_text:
+            raise HTTPException(status_code=400, detail=".LRC 歌词文件编码无法识别，请使用 UTF-8 编码。")
 
     try:
         return await asyncio.to_thread(

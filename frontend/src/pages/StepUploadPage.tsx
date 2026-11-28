@@ -4,6 +4,7 @@ import { ArrowLeftIcon, ArrowRightIcon, LyricsIcon, UploadIcon } from "../compon
 interface StepUploadPageProps {
   audioFile: File | null;
   lrcFile: File | null;
+  asrEnabled: boolean | null;
   analyzing: boolean;
   errorMsg: string;
   hasActiveJob: boolean;
@@ -17,6 +18,7 @@ interface StepUploadPageProps {
 export const StepUploadPage: React.FC<StepUploadPageProps> = ({
   audioFile,
   lrcFile,
+  asrEnabled,
   analyzing,
   errorMsg,
   hasActiveJob,
@@ -34,9 +36,9 @@ export const StepUploadPage: React.FC<StepUploadPageProps> = ({
       <div className="stage-card">
         <div className="stage-header">
           <span className="stamp stamp-black" style={{ width: "fit-content" }}>STEP 01 / 03</span>
-          <h1 className="stage-title">上传音乐与 .LRC 歌词</h1>
+          <h1 className="stage-title">上传音乐，自动或手动准备歌词</h1>
           <p className="stage-desc">
-            支持 MP3 / FLAC / WAV / M4A（≤ 30MB、≤ 7 分钟），需同时上传带时间轴的 .LRC 歌词文件。
+            支持 MP3 / FLAC / WAV / M4A（≤ 30MB、≤ 7 分钟）。只传音频时将由云端 ASR 自动识别带时间轴歌词；也可继续手动上传 .LRC。
           </p>
         </div>
 
@@ -93,13 +95,29 @@ export const StepUploadPage: React.FC<StepUploadPageProps> = ({
             />
             <LyricsIcon size={32} />
             <div className="drop-card-title">
-              {lrcFile ? lrcFile.name : "选择或拖入 .LRC 歌词（必需）"}
+              {lrcFile ? lrcFile.name : "选择或拖入 .LRC 歌词（可选）"}
             </div>
             <div className="drop-card-sub">
-              {lrcFile ? "歌词文件已载入 · 将自动过滤版权行" : "用于 AI 自主构思主题与精准同步点阵字幕"}
+              {lrcFile
+                ? "手动歌词已载入 · 将自动过滤版权行"
+                : asrEnabled === false
+                ? "云端 ASR 未配置；当前需手动上传带时间轴歌词"
+                : "不传歌词时，自动调用云端 ASR 生成 LRC 时间轴"}
             </div>
           </label>
         </div>
+
+        {!lrcFile && asrEnabled === false && (
+          <div className="banner banner-info" role="status" style={{ marginBottom: 0 }}>
+            云端 ASR 未配置：请在服务端设置 <code>ASR_API_KEY</code>（或 Groq 的 <code>GROQ_API_KEY</code>），或手动上传 .LRC。
+          </div>
+        )}
+
+        {!lrcFile && asrEnabled && (
+          <div className="banner banner-info" role="status" style={{ marginBottom: 0 }}>
+            将使用云端 ASR 自动识别歌词。处理时间会随音频长度增加。
+          </div>
+        )}
 
         {errorMsg && (
           <div className="banner banner-error" role="alert" style={{ marginBottom: 0 }}>
@@ -116,10 +134,18 @@ export const StepUploadPage: React.FC<StepUploadPageProps> = ({
           <button
             type="button"
             className="btn btn-lg btn-yellow"
-            disabled={!audioFile || !lrcFile || analyzing || hasActiveJob}
+            disabled={!audioFile || analyzing || hasActiveJob || (!lrcFile && asrEnabled === false)}
             onClick={onNextAnalyze}
           >
-            <span>{analyzing ? "正在分析音轨并由 AI 构思主题..." : "下一步：AI 分析与主题构思"}</span>
+            <span>
+              {analyzing
+                ? lrcFile
+                  ? "正在分析音轨并由 AI 构思主题..."
+                  : "正在分析音轨、识别歌词并由 AI 构思主题..."
+                : !lrcFile
+                ? "下一步：云端识别歌词与 AI 分析"
+                : "下一步：AI 分析与主题构思"}
+            </span>
             <ArrowRightIcon size={18} />
           </button>
         </div>

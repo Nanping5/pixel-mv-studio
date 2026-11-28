@@ -214,8 +214,8 @@ export default function App() {
   };
 
   const handleAnalyze = async () => {
-    if (!audioFile || !lrcFile) {
-      setUploadErr("请同时选择音频文件与 .LRC 歌词文件。");
+    if (!audioFile) {
+      setUploadErr("请选择音频文件。");
       return;
     }
     setAnalyzing(true);
@@ -361,6 +361,7 @@ export default function App() {
               <StepUploadPage
                 audioFile={audioFile}
                 lrcFile={lrcFile}
+                asrEnabled={health ? health.asr_enabled : null}
                 analyzing={analyzing}
                 errorMsg={uploadErr}
                 hasActiveJob={Boolean(activeJob && ACTIVE_STATUSES.has(activeJob.status))}

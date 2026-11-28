@@ -1,5 +1,5 @@
 """Pure AI-native async pipeline (Direct-to-Queue Background Generation + Device Callback SSE):
-Upload Audio & LRC -> AI Autonomous Theme Ideation -> User picks theme / shot_count / aspect
+Upload Audio + (LRC or Cloud ASR) -> AI Autonomous Theme Ideation -> User picks theme / shot_count / aspect
 -> Instant FIFO Queue (max 1 active job per device) -> Background AI CodeGen + AST Guard
 -> Multiprocessing Render -> Verify Gate -> Prune intermediates (keep only record + MP4 for 2h).
 """
@@ -18,7 +18,11 @@ from typing import Any
 import numpy as np
 
 from .code_guard import validate_generated_scenes_code
+from .asr import AsrError, transcribe_to_lrc
 from .config import (
+    ASR_CONFIGURED,
+    ASR_MODEL,
+    ASR_PROVIDER,
     CLEANUP_INTERVAL_SEC,
     DEFAULT_PIXEL_FONT,
     FILE_TTL_SECONDS,
@@ -154,7 +158,7 @@ class StudioPipeline:
             return 0
 
     def create_and_analyze(self, device_id: str, audio_filename: str, audio_bytes: bytes,
-                           lrc_text: str) -> dict[str, Any]:
+                           lrc_text: str | None) -> dict[str, Any]:
         if len(audio_bytes) > MAX_UPLOAD_MB * 1024 * 1024:
             raise ValueError(f"音频文件超过上限（最大 {MAX_UPLOAD_MB} MB）")
 
@@ -182,10 +186,27 @@ class StudioPipeline:
             shutil.rmtree(jdir, ignore_errors=True)
             raise ValueError(f"音频时长 {duration:.0f}s 超过限制（最长 {int(MAX_AUDIO_DURATION_SEC)}s）")
 
+        lyrics_source = "manual" if lrc_text is not None else "asr"
+        if lrc_text is None:
+            if not ASR_CONFIGURED:
+                shutil.rmtree(jdir, ignore_errors=True)
+                raise ValueError(
+                    "未上传 .LRC 且云端 ASR 未配置。请手动上传 LRC，或设置 ASR_API_KEY "
+                    "（Groq 也可设置 GROQ_API_KEY）后重试。"
+                )
+            try:
+                lrc_text = transcribe_to_lrc(audio_path)
+            except AsrError as exc:
+                shutil.rmtree(jdir, ignore_errors=True)
+                raise RuntimeError(str(exc)) from exc
+
         lyrics = parse_lrc_text(lrc_text, duration)
         if not lyrics:
             shutil.rmtree(jdir, ignore_errors=True)
-            raise ValueError("未在 .LRC 文件中解析到带时间轴的有效歌词，请检查格式（如 [00:15.63] 歌词内容）。")
+            source_name = "云端 ASR 转写结果" if lyrics_source == "asr" else ".LRC 文件"
+            raise ValueError(
+                f"未在{source_name}中解析到带时间轴的有效歌词，请检查内容（LRC 示例：[00:15.63] 歌词内容）。"
+            )
         (jdir / "lyrics.json").write_text(json.dumps(lyrics, ensure_ascii=False, indent=2), encoding="utf-8")
 
         waveform = compute_waveform_peaks(audio_path, num_bars=120)
@@ -227,6 +248,9 @@ class StudioPipeline:
             "energy_profile": aj.get("energy_profile", []),
             "waveform": waveform,
             "lyrics": lyrics,
+            "lyrics_source": lyrics_source,
+            "asr_provider": ASR_PROVIDER if lyrics_source == "asr" else None,
+            "asr_model": ASR_MODEL if lyrics_source == "asr" else None,
             "suggested_themes": suggested_themes,
             "theme_id": None,
             "theme_name": None,

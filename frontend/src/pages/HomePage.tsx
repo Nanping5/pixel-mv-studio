@@ -23,12 +23,12 @@ export const HomePage: React.FC<HomePageProps> = ({
       <section className="hero-card" aria-labelledby="hero-heading">
         <span className="hero-kicker">16-BIT PIXEL ART // AI-DIRECTED MUSIC VIDEO</span>
         <h1 id="hero-heading" className="hero-title">
-          上传音乐与歌词，
+          上传音乐，
           <br />
           生成原创像素 MV。
         </h1>
         <p className="hero-lead">
-          不套用固定模板。AI 读取你的歌曲节拍与歌词意象，自主构思视觉主题与每一幕高密度像素动画，后台排队渲染同步点阵字幕 MP4。
+          不套用固定模板。只传音频即可自动识别带时间轴歌词；AI 读取节拍与歌词意象，自主构思视觉主题与每一幕高密度像素动画。
         </p>
 
         <div className="hero-cta-row">
@@ -54,8 +54,8 @@ export const HomePage: React.FC<HomePageProps> = ({
         <div className="flow-grid">
           <article className="flow-card">
             <span className="flow-num">01</span>
-            <h3>上传音轨与 .LRC</h3>
-            <p>拖入音频与标准时间轴歌词，自动解析 BPM、频段能量，并由 AI 自主构思 5 套差异化像素主题。</p>
+            <h3>上传音轨，歌词可选</h3>
+            <p>只传音频时自动调用云端 ASR 生成 LRC；也支持手动上传标准时间轴歌词。随后解析 BPM 并构思 5 套像素主题。</p>
           </article>
 
           <article className="flow-card">
@@ -81,7 +81,7 @@ export const HomePage: React.FC<HomePageProps> = ({
           </div>
           <div className="feature-cell">
             <strong>节拍耦合与精准点阵字幕</strong>
-            <span>整数倍锐利像素、Bayer 抖动渐变与实时节拍联动，严格对齐 .LRC 演唱时间轴。</span>
+            <span>整数倍锐利像素、Bayer 抖动渐变与实时节拍联动，严格对齐手动或 ASR 自动生成的时间轴。</span>
           </div>
           <div className="feature-cell">
             <strong>免登录 · 设备绑定 · 2 小时清理</strong>
