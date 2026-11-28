@@ -23,11 +23,31 @@ PREVIEW_REGEN_LIMIT = int(os.environ.get("PREVIEW_REGEN_LIMIT", "3"))
 FILE_TTL_SECONDS = int(os.environ.get("FILE_TTL_SECONDS", "7200"))  # 2 hours
 CLEANUP_INTERVAL_SEC = int(os.environ.get("CLEANUP_INTERVAL_SEC", "300"))  # 5 min
 
-# Optional OpenAI-compatible LLM config for lightweight Agent Harness
+# LLM API config for lightweight Agent Harness
+# LLM_PROTOCOL:
+#   0 = OpenAI Chat Completions (/chat/completions)
+#   1 = OpenAI Responses API (/responses)
+#   2 = Anthropic Messages API (/v1/messages)
+LLM_PROTOCOL_MAP = {
+    0: "openai_chat",
+    1: "openai_responses",
+    2: "anthropic_messages",
+}
+try:
+    LLM_PROTOCOL = int(os.environ.get("LLM_PROTOCOL", "0").strip())
+except ValueError:
+    LLM_PROTOCOL = -1
+if LLM_PROTOCOL not in LLM_PROTOCOL_MAP:
+    raise RuntimeError(
+        f"无效的 LLM_PROTOCOL={os.environ.get('LLM_PROTOCOL')!r}，请设置为 0 (OpenAI Chat Completions)、"
+        "1 (OpenAI Responses API) 或 2 (Anthropic Messages)。"
+    )
+LLM_PROTOCOL_NAME = LLM_PROTOCOL_MAP[LLM_PROTOCOL]
 LLM_API_KEY = os.environ.get("LLM_API_KEY", "").strip()
 LLM_BASE_URL = os.environ.get("LLM_BASE_URL", "https://api.openai.com/v1").rstrip("/")
 LLM_MODEL = os.environ.get("LLM_MODEL", "gpt-4o-mini").strip()
-LLM_TIMEOUT_SEC = float(os.environ.get("LLM_TIMEOUT_SEC", "35"))
+LLM_TIMEOUT_SEC = float(os.environ.get("LLM_TIMEOUT_SEC", "120"))
+ANTHROPIC_VERSION = os.environ.get("ANTHROPIC_VERSION", "2023-06-01").strip()
 
 
 def discover_skill_dir() -> Path:

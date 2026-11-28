@@ -56,7 +56,7 @@ pixel-mv-studio/
 - Python >= 3.10
 - Node.js >= 20
 - 系统 `PATH` 已安装 `ffmpeg` 与 `ffprobe`
-- OpenAI 兼容协议大模型 API Key
+- 大模型 API Key（支持通过 `LLM_PROTOCOL` 切换 OpenAI Chat Completions / OpenAI Responses / Anthropic Messages 三种协议）
 
 ### 1. 配置并启动后端
 
@@ -106,10 +106,12 @@ docker compose up -d --build
 
 | 变量名 | 默认值 | 说明 |
 |---|---|---|
-| `LLM_API_KEY` | 必填 | OpenAI 兼容接口密钥，驱动 AI 自主主题构思与原创像素镜头生成 |
-| `LLM_BASE_URL` | `https://api.openai.com/v1` | 模型接口 Base URL |
+| `LLM_PROTOCOL` | `0` | 大模型接口协议：`0` = OpenAI Chat Completions (`/chat/completions`)，`1` = OpenAI Responses API (`/responses`)，`2` = Anthropic Messages (`/v1/messages`) |
+| `LLM_API_KEY` | 必填 | 大模型接口密钥，驱动 AI 自主主题构思与原创像素镜头生成 |
+| `LLM_BASE_URL` | `https://api.openai.com/v1` | 模型接口 Base URL（Anthropic 协议可填 `https://api.anthropic.com` 或含 `/v1` 地址） |
 | `LLM_MODEL` | `gpt-4o-mini` | 模型名称 |
 | `LLM_TIMEOUT_SEC` | `120` | 单次模型调用超时时间（秒） |
+| `ANTHROPIC_VERSION` | `2023-06-01` | 仅 `LLM_PROTOCOL=2` 时使用的 `anthropic-version` 请求头 |
 | `PORT` | `8000` | Docker Compose 宿主机映射端口 |
 | `RENDER_WORKERS` | `2` | 单个渲染任务的并行进程数 |
 | `FILE_TTL_SECONDS` | `7200` | 成片自动清理周期（秒，默认 2 小时） |

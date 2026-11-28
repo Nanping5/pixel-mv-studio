@@ -15,6 +15,8 @@ from .config import (
     FRONTEND_DIR,
     LLM_API_KEY,
     LLM_MODEL,
+    LLM_PROTOCOL,
+    LLM_PROTOCOL_NAME,
     MAX_AUDIO_DURATION_SEC,
     MAX_UPLOAD_MB,
     RENDER_WORKERS,
@@ -57,6 +59,8 @@ def health():
         "skill_dir": str(SKILL_DIR),
         "font": DEFAULT_PIXEL_FONT or "system-bitmap-fallback",
         "llm_harness_enabled": bool(LLM_API_KEY),
+        "llm_protocol": LLM_PROTOCOL,
+        "llm_protocol_name": LLM_PROTOCOL_NAME,
         "llm_model": LLM_MODEL if LLM_API_KEY else "UNCONFIGURED",
         "limits": {
             "max_upload_mb": MAX_UPLOAD_MB,

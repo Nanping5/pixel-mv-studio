@@ -19,7 +19,15 @@ from functools import lru_cache
 from typing import Any, Callable
 
 from .code_guard import validate_generated_scenes_code
-from .config import LLM_API_KEY, LLM_BASE_URL, LLM_MODEL, LLM_TIMEOUT_SEC, SKILL_DIR
+from .config import (
+    ANTHROPIC_VERSION,
+    LLM_API_KEY,
+    LLM_BASE_URL,
+    LLM_MODEL,
+    LLM_PROTOCOL,
+    LLM_TIMEOUT_SEC,
+    SKILL_DIR,
+)
 
 
 def _build_ssl_context() -> ssl.SSLContext:
@@ -79,26 +87,58 @@ def _require_llm_config():
         )
 
 
-def _call_llm_raw(messages: list[dict], temperature: float = 0.8,
-                  json_mode: bool = False, max_tokens: int = 8192,
-                  disable_thinking: bool = False) -> tuple[str, str, int]:
-    """Call OpenAI-compatible endpoint using streaming (prevents idle socket timeouts on reasoning models).
+def _split_system_and_turns(messages: list[dict], merge_consecutive: bool = False) -> tuple[str, list[dict]]:
+    """Extract system prompts and optionally merge consecutive same-role messages (required by Anthropic)."""
+    sys_parts: list[str] = []
+    turns: list[dict] = []
+    for m in messages:
+        role = str(m.get("role") or "user").strip()
+        content = str(m.get("content") or "")
+        if role == "system":
+            if content:
+                sys_parts.append(content)
+            continue
+        norm_role = "assistant" if role == "assistant" else "user"
+        if merge_consecutive and turns and turns[-1]["role"] == norm_role:
+            turns[-1]["content"] = f"{turns[-1]['content']}\n\n{content}".strip()
+        else:
+            turns.append({"role": norm_role, "content": content})
+    if merge_consecutive and (not turns or turns[0]["role"] != "user"):
+        turns.insert(0, {"role": "user", "content": "请按系统要求开始执行。"})
+    return "\n\n".join(sys_parts).strip(), turns
 
-    Returns (content_text, finish_reason, reasoning_chars).
-    Automatically strips unsupported `thinking` parameter and steps down `max_tokens` on HTTP 400
-    to stay 100% compatible with any OpenAI-compatible provider.
-    """
-    _require_llm_config()
-    url = f"{LLM_BASE_URL}/chat/completions"
 
-    def _post_stream(tok_limit: int, use_disable_thinking: bool) -> tuple[str, str, int]:
+def _build_protocol_url(base_url: str, protocol: int) -> str:
+    b = base_url.rstrip("/")
+    if protocol == 0:
+        return b if b.endswith("/chat/completions") else f"{b}/chat/completions"
+    if protocol == 1:
+        return b if b.endswith("/responses") else f"{b}/responses"
+    if protocol == 2:
+        if b.endswith("/messages"):
+            return b
+        if b.endswith("/v1"):
+            return f"{b}/messages"
+        return f"{b}/v1/messages"
+    raise RuntimeError(f"不支持的 LLM_PROTOCOL: {protocol}")
+
+
+def _call_openai_chat_stream(messages: list[dict], temperature: float, json_mode: bool,
+                             max_tokens: int, disable_thinking: bool,
+                             base_url: str, api_key: str, model: str,
+                             timeout_sec: float) -> tuple[str, str, int]:
+    """Protocol 0: OpenAI Chat Completions (/chat/completions) via SSE streaming."""
+    url = _build_protocol_url(base_url, 0)
+
+    def _post_stream(tok_limit: int, use_disable_thinking: bool, use_temp: bool) -> tuple[str, str, int]:
         body: dict[str, Any] = {
-            "model": LLM_MODEL,
-            "temperature": temperature,
+            "model": model,
             "max_tokens": tok_limit,
             "stream": True,
             "messages": messages,
         }
+        if use_temp:
+            body["temperature"] = temperature
         if json_mode:
             body["response_format"] = {"type": "json_object"}
         if use_disable_thinking:
@@ -108,7 +148,7 @@ def _call_llm_raw(messages: list[dict], temperature: float = 0.8,
             data=json.dumps(body).encode("utf-8"),
             headers={
                 "Content-Type": "application/json",
-                "Authorization": f"Bearer {LLM_API_KEY}",
+                "Authorization": f"Bearer {api_key}",
             },
             method="POST",
         )
@@ -116,7 +156,7 @@ def _call_llm_raw(messages: list[dict], temperature: float = 0.8,
         chunks: list[str] = []
         reasoning_chars = 0
         finish_reason = "stop"
-        with urllib.request.urlopen(req, timeout=max(120.0, LLM_TIMEOUT_SEC), context=ctx) as resp:
+        with urllib.request.urlopen(req, timeout=timeout_sec, context=ctx) as resp:
             for raw_line in resp:
                 line = raw_line.decode("utf-8", errors="replace").strip()
                 if not line or not line.startswith("data:"):
@@ -149,25 +189,273 @@ def _call_llm_raw(messages: list[dict], temperature: float = 0.8,
             tok_candidates.append(fallback_tok)
 
     use_dt = disable_thinking
+    use_temp = True
     idx = 0
     while idx < len(tok_candidates):
         tok_limit = tok_candidates[idx]
         try:
-            return _post_stream(tok_limit, use_dt)
+            return _post_stream(tok_limit, use_dt, use_temp)
         except urllib.error.HTTPError as he:
             detail = he.read().decode("utf-8", errors="replace")[:400]
             low = detail.lower()
             if he.code == 400 and use_dt and ("thinking" in low or "unknown" in low or "extra" in low or "unrecognized" in low):
                 use_dt = False
                 continue
+            if he.code == 400 and use_temp and "temperature" in low:
+                use_temp = False
+                continue
             if he.code == 400 and "max_tokens" in low and idx + 1 < len(tok_candidates):
                 idx += 1
                 continue
-            raise RuntimeError(f"LLM API 请求失败 (HTTP {he.code}): {detail}")
+            raise RuntimeError(f"LLM API 请求失败 [Protocol 0 / OpenAI Chat] (HTTP {he.code}): {detail}")
         except Exception as exc:
-            raise RuntimeError(f"LLM API 调用异常: {exc}")
+            raise RuntimeError(f"LLM API 调用异常 [Protocol 0 / OpenAI Chat]: {exc}")
 
-    raise RuntimeError("LLM API 请求失败: 无法匹配可用的 max_tokens 配置")
+    raise RuntimeError("LLM API 请求失败 [Protocol 0]: 无法匹配可用的 max_tokens 配置")
+
+
+def _call_openai_responses_stream(messages: list[dict], temperature: float, json_mode: bool,
+                                  max_tokens: int, disable_thinking: bool,
+                                  base_url: str, api_key: str, model: str,
+                                  timeout_sec: float) -> tuple[str, str, int]:
+    """Protocol 1: OpenAI Responses API (/responses) via SSE streaming."""
+    url = _build_protocol_url(base_url, 1)
+    instructions, turns = _split_system_and_turns(messages, merge_consecutive=False)
+
+    def _post_stream(tok_limit: int, use_temp: bool, use_json_fmt: bool) -> tuple[str, str, int]:
+        body: dict[str, Any] = {
+            "model": model,
+            "input": turns,
+            "max_output_tokens": tok_limit,
+            "stream": True,
+        }
+        if instructions:
+            body["instructions"] = instructions
+        if use_temp:
+            body["temperature"] = temperature
+        if use_json_fmt:
+            body["text"] = {"format": {"type": "json_object"}}
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(body).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {api_key}",
+            },
+            method="POST",
+        )
+        ctx = _build_ssl_context()
+        chunks: list[str] = []
+        fallback_completed_chunks: list[str] = []
+        reasoning_chars = 0
+        finish_reason = "stop"
+        with urllib.request.urlopen(req, timeout=timeout_sec, context=ctx) as resp:
+            for raw_line in resp:
+                line = raw_line.decode("utf-8", errors="replace").strip()
+                if not line or not line.startswith("data:"):
+                    continue
+                payload = line[5:].strip()
+                if payload == "[DONE]":
+                    break
+                try:
+                    ev = json.loads(payload)
+                except Exception:
+                    continue
+                ev_type = str(ev.get("type") or "")
+                if ev_type == "response.output_text.delta":
+                    d = ev.get("delta")
+                    if isinstance(d, str):
+                        chunks.append(d)
+                elif ev_type in ("response.reasoning_text.delta", "response.reasoning_summary_text.delta"):
+                    d = ev.get("delta")
+                    if isinstance(d, str):
+                        reasoning_chars += len(d)
+                elif ev_type in ("response.completed", "response.incomplete"):
+                    r_obj = ev.get("response") or {}
+                    status = str(r_obj.get("status") or "")
+                    inc_reason = str((r_obj.get("incomplete_details") or {}).get("reason") or "")
+                    if status == "incomplete" or inc_reason == "max_output_tokens":
+                        finish_reason = "length"
+                    else:
+                        finish_reason = "stop"
+                    # Fallback extraction if a proxy omits delta events and only emits completed output
+                    if not chunks:
+                        for item in r_obj.get("output") or []:
+                            if item.get("type") == "message":
+                                for part in item.get("content") or []:
+                                    if part.get("type") in ("output_text", "text") and part.get("text"):
+                                        fallback_completed_chunks.append(str(part["text"]))
+                elif ev_type in ("response.failed", "error"):
+                    err_info = ev.get("error") or (ev.get("response") or {}).get("error") or ev
+                    raise RuntimeError(f"Responses API 流式返回错误: {err_info}")
+        text = "".join(chunks or fallback_completed_chunks).strip()
+        return text, finish_reason, reasoning_chars
+
+    tok_candidates = [max_tokens]
+    for fallback_tok in (16384, 8192):
+        if fallback_tok < tok_candidates[-1]:
+            tok_candidates.append(fallback_tok)
+
+    use_temp = True
+    use_json_fmt = json_mode
+    idx = 0
+    while idx < len(tok_candidates):
+        tok_limit = tok_candidates[idx]
+        try:
+            return _post_stream(tok_limit, use_temp, use_json_fmt)
+        except urllib.error.HTTPError as he:
+            detail = he.read().decode("utf-8", errors="replace")[:400]
+            low = detail.lower()
+            if he.code == 400 and use_temp and "temperature" in low:
+                use_temp = False
+                continue
+            if he.code == 400 and use_json_fmt and ("text" in low or "format" in low or "json_object" in low):
+                use_json_fmt = False
+                continue
+            if he.code == 400 and "max_output_tokens" in low and idx + 1 < len(tok_candidates):
+                idx += 1
+                continue
+            raise RuntimeError(f"LLM API 请求失败 [Protocol 1 / OpenAI Responses] (HTTP {he.code}): {detail}")
+        except RuntimeError:
+            raise
+        except Exception as exc:
+            raise RuntimeError(f"LLM API 调用异常 [Protocol 1 / OpenAI Responses]: {exc}")
+
+    raise RuntimeError("LLM API 请求失败 [Protocol 1]: 无法匹配可用的 max_output_tokens 配置")
+
+
+def _call_anthropic_messages_stream(messages: list[dict], temperature: float, json_mode: bool,
+                                    max_tokens: int, disable_thinking: bool,
+                                    base_url: str, api_key: str, model: str,
+                                    timeout_sec: float) -> tuple[str, str, int]:
+    """Protocol 2: Anthropic Messages API (/v1/messages) via SSE streaming."""
+    url = _build_protocol_url(base_url, 2)
+    system_text, turns = _split_system_and_turns(messages, merge_consecutive=True)
+
+    def _post_stream(tok_limit: int, use_temp: bool) -> tuple[str, str, int]:
+        body: dict[str, Any] = {
+            "model": model,
+            "max_tokens": tok_limit,
+            "stream": True,
+            "messages": turns,
+        }
+        if system_text:
+            body["system"] = system_text
+        if use_temp:
+            body["temperature"] = temperature
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(body).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json",
+                "x-api-key": api_key,
+                "anthropic-version": ANTHROPIC_VERSION,
+            },
+            method="POST",
+        )
+        ctx = _build_ssl_context()
+        chunks: list[str] = []
+        reasoning_chars = 0
+        finish_reason = "stop"
+        with urllib.request.urlopen(req, timeout=timeout_sec, context=ctx) as resp:
+            for raw_line in resp:
+                line = raw_line.decode("utf-8", errors="replace").strip()
+                if not line or not line.startswith("data:"):
+                    continue
+                payload = line[5:].strip()
+                if not payload or payload == "[DONE]":
+                    continue
+                try:
+                    ev = json.loads(payload)
+                except Exception:
+                    continue
+                ev_type = str(ev.get("type") or "")
+                if ev_type == "content_block_delta":
+                    delta = ev.get("delta") or {}
+                    dtype = delta.get("type")
+                    if dtype == "text_delta" and delta.get("text"):
+                        chunks.append(str(delta["text"]))
+                    elif dtype == "thinking_delta" and delta.get("thinking"):
+                        reasoning_chars += len(str(delta["thinking"]))
+                elif ev_type == "message_delta":
+                    delta = ev.get("delta") or {}
+                    stop_r = delta.get("stop_reason")
+                    if stop_r == "max_tokens":
+                        finish_reason = "length"
+                    elif stop_r:
+                        finish_reason = "stop"
+                elif ev_type == "error":
+                    raise RuntimeError(f"Anthropic Messages 流式返回错误: {ev.get('error') or ev}")
+        return "".join(chunks).strip(), finish_reason, reasoning_chars
+
+    tok_candidates = [max_tokens]
+    for fallback_tok in (16384, 8192, 4096):
+        if fallback_tok < tok_candidates[-1]:
+            tok_candidates.append(fallback_tok)
+
+    use_temp = True
+    idx = 0
+    while idx < len(tok_candidates):
+        tok_limit = tok_candidates[idx]
+        try:
+            return _post_stream(tok_limit, use_temp)
+        except urllib.error.HTTPError as he:
+            detail = he.read().decode("utf-8", errors="replace")[:400]
+            low = detail.lower()
+            if he.code == 400 and use_temp and "temperature" in low:
+                use_temp = False
+                continue
+            if he.code == 400 and "max_tokens" in low and idx + 1 < len(tok_candidates):
+                idx += 1
+                continue
+            raise RuntimeError(f"LLM API 请求失败 [Protocol 2 / Anthropic Messages] (HTTP {he.code}): {detail}")
+        except RuntimeError:
+            raise
+        except Exception as exc:
+            raise RuntimeError(f"LLM API 调用异常 [Protocol 2 / Anthropic Messages]: {exc}")
+
+    raise RuntimeError("LLM API 请求失败 [Protocol 2]: 无法匹配可用的 max_tokens 配置")
+
+
+def _call_llm_raw(messages: list[dict], temperature: float = 0.8,
+                  json_mode: bool = False, max_tokens: int = 8192,
+                  disable_thinking: bool = False,
+                  *,
+                  protocol: int | None = None,
+                  base_url: str | None = None,
+                  api_key: str | None = None,
+                  model: str | None = None) -> tuple[str, str, int]:
+    """Unified streaming LLM dispatcher supporting 3 protocols configured via LLM_PROTOCOL:
+      0 = OpenAI Chat Completions (/chat/completions)
+      1 = OpenAI Responses API (/responses)
+      2 = Anthropic Messages API (/v1/messages)
+
+    Returns (content_text, finish_reason, reasoning_chars).
+    """
+    eff_key = api_key if api_key is not None else LLM_API_KEY
+    if not eff_key:
+        _require_llm_config()
+    eff_proto = LLM_PROTOCOL if protocol is None else protocol
+    eff_base = (base_url if base_url is not None else LLM_BASE_URL).rstrip("/")
+    eff_model = model if model is not None else LLM_MODEL
+    timeout_sec = max(120.0, LLM_TIMEOUT_SEC)
+
+    if eff_proto == 0:
+        return _call_openai_chat_stream(
+            messages, temperature, json_mode, max_tokens, disable_thinking,
+            eff_base, eff_key, eff_model, timeout_sec,
+        )
+    if eff_proto == 1:
+        return _call_openai_responses_stream(
+            messages, temperature, json_mode, max_tokens, disable_thinking,
+            eff_base, eff_key, eff_model, timeout_sec,
+        )
+    if eff_proto == 2:
+        return _call_anthropic_messages_stream(
+            messages, temperature, json_mode, max_tokens, disable_thinking,
+            eff_base, eff_key, eff_model, timeout_sec,
+        )
+    raise RuntimeError(f"不支持的 LLM_PROTOCOL={eff_proto}，仅支持 0 (OpenAI Chat)、1 (OpenAI Responses)、2 (Anthropic Messages)。")
 
 
 def _parse_json_lenient(text: str) -> Any:
