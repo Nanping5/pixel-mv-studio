@@ -148,16 +148,58 @@ def _render_composed_frame(frame_idx: int, validate: bool = False) -> np.ndarray
     if validate:
         _validate_frame(frame)
 
+    cfg = st["cfg"]
+    dur = st["duration"]
+    title = (cfg.get("title") or "").strip()
+    artist = (cfg.get("artist") or "").strip()
+    theme_label = (cfg.get("theme_name") or "").strip()
+    sub_theme = cfg.get("subtitle_theme", "light")
+    font_path = cfg.get("font")
+    native_px = cfg.get("native_pixel_font", False)
+
+    # Deterministic cinematic pixel-art intro & outro track metadata cards
+    if title or artist:
+        first_lyric_t = st["lyrics"][0][0] if st["lyrics"] else 8.0
+        intro_start = 0.45
+        intro_end = min(5.6, max(3.6, first_lyric_t - 0.35))
+        if intro_start <= t <= intro_end:
+            ia = min(1.0, (t - intro_start) / 0.55) * min(1.0, (intro_end - t) / 0.65)
+            intro_sub = f"THEME // {theme_label}" if theme_label else ""
+            pe.draw_title_card(
+                frame, title=title, artist=artist, subtitle=intro_sub,
+                alpha=ia, theme=sub_theme, mode="intro",
+                font_path=font_path, force_native_pixel=native_px,
+            )
+
+        outro_dur = min(5.2, max(3.4, dur * 0.06))
+        outro_start = max(intro_end + 1.0, dur - outro_dur)
+        outro_end = max(outro_start + 1.5, dur - 0.35)
+        if dur >= 12.0 and outro_start <= t <= outro_end:
+            oa = min(1.0, (t - outro_start) / 0.65) * min(1.0, (outro_end - t) / 0.85)
+            outro_sub = theme_label if theme_label else "PIXEL MV STUDIO"
+            pe.draw_title_card(
+                frame, title=title, artist=artist, subtitle=outro_sub,
+                alpha=oa, theme=sub_theme, mode="outro",
+                font_path=font_path, force_native_pixel=native_px,
+            )
+
     for s, e, txt in st["lyrics"]:
         if s <= t <= e:
             fa = min(1.0, (t - s) / 0.08) * min(1.0, (e - t) / 0.08)
             pe.draw_subtitle_box(
                 frame, txt, fade_alpha=fa,
-                theme=st["cfg"].get("subtitle_theme", "light"),
-                font_path=st["cfg"].get("font"),
-                force_native_pixel=st["cfg"].get("native_pixel_font", False),
+                theme=sub_theme,
+                font_path=font_path,
+                force_native_pixel=native_px,
             )
             break
+
+    # Subtle cinematic fade-in (0.4s) & fade-out (0.9s) at track edges
+    if t < 0.40:
+        frame = np.clip(frame.astype(np.float32) * (t / 0.40), 0, 255).astype(np.uint8)
+    elif dur - t < 0.90:
+        fade = max(0.0, (dur - t) / 0.90)
+        frame = np.clip(frame.astype(np.float32) * fade, 0, 255).astype(np.uint8)
     return frame
 
 
@@ -171,7 +213,10 @@ def _render_chunk(args):
         "-f", "rawvideo", "-vcodec", "rawvideo",
         "-s", f"{pe.W}x{pe.H}", "-pix_fmt", "rgb24", "-r", str(fps),
         "-i", "-",
-        "-c:v", "libx264", "-preset", "medium", "-crf", str(cfg["crf"]),
+        "-c:v", "libx264", "-preset", "slow", "-tune", "animation",
+        "-crf", str(cfg["crf"]),
+        "-g", "150", "-bf", "5",
+        "-x264-params", "aq-mode=2:deblock=-1,-1",
         "-pix_fmt", "yuv420p", "-colorspace", "bt709",
         "-color_primaries", "bt709", "-color_trc", "bt709",
         "-movflags", "+faststart",
@@ -269,7 +314,7 @@ def run_render(cfg: dict, audio_path: str, output_mp4: str, workers: int = 4):
             "-i", audio_path,
             "-map", "0:v:0", "-map", "1:a:0",
             "-c:v", "copy",
-            "-c:a", "aac", "-b:a", "256k", "-ar", "44100",
+            "-c:a", "aac", "-b:a", cfg.get("audio_bitrate", "128k"), "-ar", "44100",
             "-movflags", "+faststart",
             "-shortest",
             output_mp4,
@@ -292,7 +337,11 @@ def main():
     ap.add_argument("--pw", type=int, default=240, help="Logical pixel width (default: 240)")
     ap.add_argument("--ph", type=int, default=136, help="Logical pixel height (default: 136)")
     ap.add_argument("--scale", type=int, default=4, help="Integer upscale factor (default: 4 -> 960x544)")
-    ap.add_argument("--crf", type=int, default=17, help="H.264 CRF quality (default: 17)")
+    ap.add_argument("--crf", type=int, default=21, help="H.264 CRF quality (default: 21 with animation tune)")
+    ap.add_argument("--audio-bitrate", default="128k", help="AAC audio bitrate (default: 128k)")
+    ap.add_argument("--title", default="", help="Track title for cinematic intro/outro cards")
+    ap.add_argument("--artist", default="", help="Track artist for cinematic intro/outro cards")
+    ap.add_argument("--theme-name", default="", help="Visual theme subtitle for intro/outro cards")
     ap.add_argument("--workers", type=int, default=min(8, os.cpu_count() or 4), help="Parallel worker count")
     ap.add_argument("--subtitle-theme", choices=["light", "dark"], default="light")
     ap.add_argument("--font", default=None, help="Optional explicit path to a TTF/OTF/TTC font")
@@ -310,6 +359,10 @@ def main():
         "ph": args.ph,
         "scale": args.scale,
         "crf": args.crf,
+        "audio_bitrate": args.audio_bitrate,
+        "title": args.title,
+        "artist": args.artist,
+        "theme_name": args.theme_name,
         "subtitle_theme": args.subtitle_theme,
         "font": os.path.abspath(args.font) if args.font else None,
         "native_pixel_font": args.native_pixel_font,

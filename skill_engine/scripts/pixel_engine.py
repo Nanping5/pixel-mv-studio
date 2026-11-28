@@ -797,6 +797,130 @@ def draw_pixel_text_hd(frame: np.ndarray, text: str, cx: int, cy: int, size: int
     frame[dy0:dy1, dx0:dx1] = np.clip(dst * (1.0 - a) + sub[:, :, :3].astype(np.float32) * a, 0, 255).astype(np.uint8)
 
 
+def _fit_text_size(text: str, candidates: tuple[int, ...], max_w: int,
+                   font_path: str = None, force_native_pixel: bool = False) -> int:
+    for sz in candidates:
+        im = _render_crisp_text_rgba(
+            text, sz, (255, 255, 255, 255), None,
+            font_path=font_path, force_native_pixel=force_native_pixel,
+        )
+        if im.size[0] <= max_w:
+            return sz
+    return candidates[-1]
+
+
+def draw_title_card(frame: np.ndarray, title: str, artist: str = "", subtitle: str = "",
+                    alpha: float = 1.0, theme: str = "dark", mode: str = "intro",
+                    font_path: str = None, force_native_pixel: bool = False):
+    """Draw a cinematic pixel-art intro/outro title card with track metadata.
+
+    Auto-adapts to 16:9, 9:16, and 1:1 canvases and stays safely above the bottom subtitle zone.
+    """
+    if alpha <= 0.02 or not (title or artist):
+        return
+
+    a = float(np.clip(alpha, 0.0, 1.0))
+    is_dark = (theme == "dark")
+    max_text_w = int(W * 0.80)
+    cy = int(H * (0.36 if mode == "intro" else 0.42))
+
+    title_str = (title or "").strip()
+    artist_str = (artist or "").strip()
+    sub_str = (subtitle or "").strip()
+
+    t_sz = _fit_text_size(title_str or artist_str, (44, 38, 32, 26, 22), max_text_w, font_path, force_native_pixel)
+    a_sz = _fit_text_size(artist_str or " ", (22, 18, 16, 14), max_text_w, font_path, force_native_pixel)
+    s_sz = _fit_text_size(sub_str or " ", (16, 14), max_text_w, font_path, force_native_pixel)
+
+    # Soft cinematic translucent band sized snugly to actual text metrics
+    t_im_w = _render_crisp_text_rgba(title_str or " ", t_sz, (255, 255, 255, 255), None, font_path, force_native_pixel).size[0] if title_str else 0
+    a_im_w = _render_crisp_text_rgba(artist_str or " ", a_sz, (255, 255, 255, 255), None, font_path, force_native_pixel).size[0] if artist_str else 0
+    s_im_w = _render_crisp_text_rgba(sub_str or " ", s_sz, (255, 255, 255, 255), None, font_path, force_native_pixel).size[0] if sub_str else 0
+    content_w = max(t_im_w, a_im_w, s_im_w, 220 if mode == "outro" else 160)
+    band_h = int(
+        (24 if mode == "outro" else 0)
+        + (t_sz * 1.25 + 10 if title_str else 0)
+        + 14
+        + (a_sz + 10 if artist_str else 0)
+        + (s_sz + 10 if sub_str else 0)
+        + 36
+    )
+    band_w = min(W - 64, max(int(W * 0.42), content_w + 84))
+    bx0 = (W - band_w) // 2
+    by0 = max(20, cy - band_h // 2)
+    bx1 = min(W, bx0 + band_w)
+    by1 = min(H - 76, by0 + band_h)
+    if by1 <= by0 + 20:
+        return
+
+    bg_col = np.array([14, 16, 28], dtype=np.float32) if is_dark else np.array([248, 245, 238], dtype=np.float32)
+    band_alpha = (0.64 if is_dark else 0.72) * a
+    region = frame[by0:by1, bx0:bx1].astype(np.float32)
+    frame[by0:by1, bx0:bx1] = np.clip(region * (1.0 - band_alpha) + bg_col * band_alpha, 0, 255).astype(np.uint8)
+
+    # Crisp 2px pixel double-frame border & accent divider lines
+    border_col = (218, 224, 244) if is_dark else (32, 38, 54)
+    accent_col = (255, 214, 118) if is_dark else (210, 68, 48)
+    ba = 0.88 * a
+    for (y_s, y_e, x_s, x_e) in [
+        (by0, by0 + 2, bx0, bx1),
+        (by1 - 2, by1, bx0, bx1),
+        (by0, by1, bx0, bx0 + 2),
+        (by0, by1, bx1 - 2, bx1),
+    ]:
+        seg = frame[y_s:y_e, x_s:x_e].astype(np.float32)
+        frame[y_s:y_e, x_s:x_e] = np.clip(seg * (1.0 - ba) + np.array(border_col, dtype=np.float32) * ba, 0, 255).astype(np.uint8)
+
+    # Corner pixel accents
+    for (cx_p, cy_p) in [(bx0 + 6, by0 + 6), (bx1 - 10, by0 + 6), (bx0 + 6, by1 - 10), (bx1 - 10, by1 - 10)]:
+        seg = frame[cy_p:cy_p + 4, cx_p:cx_p + 4].astype(np.float32)
+        frame[cy_p:cy_p + 4, cx_p:cx_p + 4] = np.clip(seg * (1.0 - ba) + np.array(accent_col, dtype=np.float32) * ba, 0, 255).astype(np.uint8)
+
+    txt_main = (250, 248, 240) if is_dark else (24, 28, 42)
+    txt_sub = (206, 216, 236) if is_dark else (68, 76, 98)
+    txt_shd = (12, 14, 24) if is_dark else (255, 255, 255)
+
+    cur_y = by0 + 22
+    if mode == "outro":
+        draw_pixel_text_hd(
+            frame, "THANKS FOR WATCHING", W // 2, cur_y + 6, size=14,
+            color=accent_col, shadow=txt_shd, alpha=a * 0.92,
+            font_path=font_path, force_native_pixel=force_native_pixel,
+        )
+        cur_y += 24
+
+    if title_str:
+        draw_pixel_text_hd(
+            frame, title_str, W // 2, cur_y + t_sz // 2, size=t_sz,
+            color=txt_main, shadow=txt_shd, alpha=a,
+            font_path=font_path, force_native_pixel=force_native_pixel,
+        )
+        cur_y += int(t_sz * 1.18) + 8
+
+    # Thin center accent rule
+    rule_w = min(band_w - 64, 140)
+    rx0, rx1 = W // 2 - rule_w // 2, W // 2 + rule_w // 2
+    if cur_y + 2 < by1 - 8:
+        seg = frame[cur_y:cur_y + 2, rx0:rx1].astype(np.float32)
+        frame[cur_y:cur_y + 2, rx0:rx1] = np.clip(seg * (1.0 - ba) + np.array(accent_col, dtype=np.float32) * ba, 0, 255).astype(np.uint8)
+        cur_y += 12
+
+    if artist_str and cur_y + a_sz // 2 < by1 - 6:
+        draw_pixel_text_hd(
+            frame, artist_str, W // 2, cur_y + a_sz // 2, size=a_sz,
+            color=txt_sub, shadow=txt_shd, alpha=a * 0.95,
+            font_path=font_path, force_native_pixel=force_native_pixel,
+        )
+        cur_y += a_sz + 10
+
+    if sub_str and cur_y + s_sz // 2 < by1 - 4:
+        draw_pixel_text_hd(
+            frame, sub_str, W // 2, cur_y + s_sz // 2, size=s_sz,
+            color=accent_col if mode == "intro" else txt_sub, shadow=txt_shd, alpha=a * 0.88,
+            font_path=font_path, force_native_pixel=force_native_pixel,
+        )
+
+
 class TimelineRouter:
     """Declarative multi-scene timeline router with built-in transition blending.
 

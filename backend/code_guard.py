@@ -13,15 +13,15 @@ FORBIDDEN_NAMES = frozenset({
 })
 
 
-def validate_generated_scenes_code(source_code: str) -> tuple[bool, str]:
+def validate_generated_scenes_code(source_code: str, require_build_router: bool = True) -> tuple[bool, str]:
     """Validate AI-generated Python source with strict AST allowlist.
 
     Returns `(True, "")` if safe and structurally valid, else `(False, reason)`.
     """
     if not source_code or len(source_code.strip()) < 80:
         return False, "生成的代码过短或为空。"
-    if len(source_code) > 120_000:
-        return False, "生成的代码超出长度上限（120KB）。"
+    if len(source_code) > 160_000:
+        return False, "生成的代码超出长度上限（160KB）。"
 
     try:
         tree = ast.parse(source_code)
@@ -55,7 +55,7 @@ def validate_generated_scenes_code(source_code: str) -> tuple[bool, str]:
             if node.attr.startswith("__") and node.attr.endswith("__"):
                 return False, f"禁止访问双下划线魔术属性: .{node.attr}"
 
-    if not has_build_router:
+    if require_build_router and not has_build_router:
         return False, "缺少必需的入口函数 `build_router()`。"
 
     return True, ""

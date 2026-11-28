@@ -25,4 +25,4 @@ class SubmitRenderRequest(BaseModel):
     title: Optional[str] = None
     artist: Optional[str] = None
     bpm_override: Optional[float] = Field(None, gt=30.0, lt=260.0)
-    crf: int = Field(17, ge=14, le=24)
+    crf: int = Field(21, ge=15, le=26)

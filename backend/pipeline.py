@@ -234,7 +234,7 @@ class StudioPipeline:
             "shot_count": 16,
             "aspect_ratio": "16:9",
             "subtitle_theme": "dark",
-            "crf": 17,
+            "crf": 21,
             "storyboard": None,
             "video_url": None,
             "verify_report": None,
@@ -295,7 +295,7 @@ class StudioPipeline:
         job["shot_count"] = int(payload.get("shot_count") or 16)
         job["aspect_ratio"] = payload.get("aspect_ratio") or "16:9"
         job["subtitle_theme"] = payload.get("subtitle_theme") or theme.get("subtitle_theme") or "dark"
-        job["crf"] = int(payload.get("crf") or 17)
+        job["crf"] = int(payload.get("crf") or 21)
 
         self.queued_ids.append(job_id)
         pos = self.get_queue_position(job_id)
@@ -321,8 +321,9 @@ class StudioPipeline:
                 await self.emit_job_event(j)
 
     def _fast_smoke_validate(self, job_id: str, scenes_code: str, aspect_ratio: str,
-                             subtitle_theme: str) -> tuple[bool, str]:
-        """Render just 4 sample frames (~1s) to verify AI-generated scenes.py works without errors."""
+                             subtitle_theme: str, title: str = "", artist: str = "",
+                             theme_name: str = "") -> tuple[bool, str]:
+        """Render 8 sample frames (~1.5s) to verify runtime safety AND 16-bit visual richness density."""
         jdir = self.job_dir(job_id)
         scenes_path = jdir / "scenes.py"
         smoke_jpg = jdir / "_smoke.jpg"
@@ -337,19 +338,61 @@ class StudioPipeline:
             "--features", str(jdir / "audio_analysis" / "music_features.npz"),
             "--lyrics", str(jdir / "lyrics.json"),
             "--subtitle-theme", subtitle_theme,
+            "--title", title,
+            "--artist", artist,
+            "--theme-name", theme_name,
             "--pw", str(pw), "--ph", str(ph), "--scale", str(sc),
             "--preview", str(smoke_jpg),
-            "--preview-count", "4",
+            "--preview-count", "8",
         ]
         if DEFAULT_PIXEL_FONT:
             cmd.extend(["--font", DEFAULT_PIXEL_FONT])
         try:
-            res = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=45, check=False)
+            res = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=60, check=False)
         except subprocess.TimeoutExpired:
-            return False, "单帧校验超时（>45s），请避免像素级双重 Python 循环。"
-        smoke_jpg.unlink(missing_ok=True)
+            return False, "单帧校验超时（>60s），请避免像素级双重 Python 循环（优先用 NumPy 切片或 pixel_engine 内置原语）。"
         if res.returncode != 0:
+            smoke_jpg.unlink(missing_ok=True)
             return False, (res.stderr or res.stdout or "unknown error")[-1200:]
+
+        # Visual Density Gate: reject sparse geometric minimalism (empty gradient + single circle/lines)
+        density_err = ""
+        try:
+            import cv2
+            img = cv2.imread(str(smoke_jpg))
+            if img is not None:
+                # Sample 8 tiles from the 3x3 contact grid (480px wide each)
+                gh, gw = img.shape[:2]
+                cols, rows = 3, 3
+                tw, th = gw // cols, gh // rows
+                sparse_tiles = 0
+                for idx in range(8):
+                    r_i, c_i = divmod(idx, cols)
+                    tile = img[r_i * th + 28:(r_i + 1) * th - 10, c_i * tw + 6:(c_i + 1) * tw - 6]
+                    if tile.size == 0:
+                        continue
+                    # Downsample to ~logical pixel grid to inspect real art density
+                    small = cv2.resize(tile, (120, 68), interpolation=cv2.INTER_AREA)
+                    gx = np.abs(np.diff(small.astype(np.int16), axis=1)).mean(axis=2)
+                    gy = np.abs(np.diff(small.astype(np.int16), axis=0)).mean(axis=2)
+                    edge_ratio = float(((gx[:-1, :] > 12) | (gy[:, :-1] > 12)).mean())
+                    # Quantize to 5-bit color buckets to measure palette richness
+                    q = (small // 16).reshape(-1, 3)
+                    uniq_colors = len(np.unique(q[:, 0] * 256 + q[:, 1] * 16 + q[:, 2]))
+                    if edge_ratio < 0.055 or uniq_colors < 12:
+                        sparse_tiles += 1
+                if sparse_tiles >= 4:
+                    density_err = (
+                        f"画面视觉密度过低（8 帧抽样中有 {sparse_tiles} 帧过于空旷/单薄，疑似仅有渐变背景+孤立圆或细线）。"
+                        "请严格遵循高密度 16-bit 像素工艺：每幕叠加远景(星野/云海/山脉/天际线) + 中景立体建筑/自然/微距纹理(带阴影与高光描边) + 前景树枝/窗棂/粒子框景 + 电影光效。"
+                    )
+        except Exception:
+            pass
+        finally:
+            smoke_jpg.unlink(missing_ok=True)
+
+        if density_err:
+            return False, density_err
         return True, ""
 
     def _prune_intermediates_keep_mp4(self, job_id: str):
@@ -427,7 +470,9 @@ class StudioPipeline:
                 variant_idx=0,
                 previous_shots_summary=None,
                 preview_validator=lambda code: self._fast_smoke_validate(
-                    job_id, code, job["aspect_ratio"], job["subtitle_theme"]
+                    job_id, code, job["aspect_ratio"], job["subtitle_theme"],
+                    title=job.get("title", ""), artist=job.get("artist", ""),
+                    theme_name=job.get("theme_name", ""),
                 ),
             )
 
@@ -463,11 +508,15 @@ class StudioPipeline:
                 "--features", str(jdir / "audio_analysis" / "music_features.npz"),
                 "--lyrics", str(jdir / "lyrics.json"),
                 "--subtitle-theme", job["subtitle_theme"],
+                "--title", job.get("title") or "",
+                "--artist", job.get("artist") or "",
+                "--theme-name", job.get("theme_name") or "",
                 "--pw", str(pw), "--ph", str(ph), "--scale", str(sc),
                 "--audio", str(audio_path),
                 "--output", str(out_mp4),
                 "--workers", str(workers),
-                "--crf", str(job.get("crf", 17)),
+                "--crf", str(job.get("crf", 21)),
+                "--audio-bitrate", "128k",
             ]
             if DEFAULT_PIXEL_FONT:
                 cmd.extend(["--font", DEFAULT_PIXEL_FONT])
