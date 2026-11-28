@@ -85,12 +85,18 @@ def _require_llm_config():
 
 
 def _call_llm_raw(messages: list[dict], temperature: float = 0.8,
-                  json_mode: bool = False, max_tokens: int = 8192) -> tuple[str, str]:
-    """Call OpenAI-compatible endpoint using streaming (prevents idle socket timeouts on reasoning models)."""
+                  json_mode: bool = False, max_tokens: int = 8192,
+                  disable_thinking: bool = False) -> tuple[str, str, int]:
+    """Call OpenAI-compatible endpoint using streaming (prevents idle socket timeouts on reasoning models).
+
+    Returns (content_text, finish_reason, reasoning_chars).
+    Automatically strips unsupported `thinking` parameter and steps down `max_tokens` on HTTP 400
+    to stay 100% compatible with any OpenAI-compatible provider.
+    """
     _require_llm_config()
     url = f"{LLM_BASE_URL}/chat/completions"
 
-    def _post_stream(tok_limit: int) -> tuple[str, str]:
+    def _post_stream(tok_limit: int, use_disable_thinking: bool) -> tuple[str, str, int]:
         body: dict[str, Any] = {
             "model": LLM_MODEL,
             "temperature": temperature,
@@ -100,6 +106,8 @@ def _call_llm_raw(messages: list[dict], temperature: float = 0.8,
         }
         if json_mode:
             body["response_format"] = {"type": "json_object"}
+        if use_disable_thinking:
+            body["thinking"] = {"type": "disabled"}
         req = urllib.request.Request(
             url,
             data=json.dumps(body).encode("utf-8"),
@@ -111,8 +119,9 @@ def _call_llm_raw(messages: list[dict], temperature: float = 0.8,
         )
         ctx = _build_ssl_context()
         chunks: list[str] = []
+        reasoning_chars = 0
         finish_reason = "stop"
-        with urllib.request.urlopen(req, timeout=max(90.0, LLM_TIMEOUT_SEC), context=ctx) as resp:
+        with urllib.request.urlopen(req, timeout=max(120.0, LLM_TIMEOUT_SEC), context=ctx) as resp:
             for raw_line in resp:
                 line = raw_line.decode("utf-8", errors="replace").strip()
                 if not line or not line.startswith("data:"):
@@ -134,20 +143,36 @@ def _call_llm_raw(messages: list[dict], temperature: float = 0.8,
                 txt = delta.get("content")
                 if txt:
                     chunks.append(txt)
-        return "".join(chunks).strip(), finish_reason
+                rtxt = delta.get("reasoning_content")
+                if rtxt:
+                    reasoning_chars += len(rtxt)
+        return "".join(chunks).strip(), finish_reason, reasoning_chars
 
-    try:
-        return _post_stream(max_tokens)
-    except urllib.error.HTTPError as he:
-        detail = he.read().decode("utf-8", errors="replace")[:400]
-        if he.code == 400 and max_tokens > 8192 and "max_tokens" in detail.lower():
-            try:
-                return _post_stream(8192)
-            except Exception as exc2:
-                raise RuntimeError(f"LLM API 请求失败: {exc2}")
-        raise RuntimeError(f"LLM API 请求失败 (HTTP {he.code}): {detail}")
-    except Exception as exc:
-        raise RuntimeError(f"LLM API 调用异常: {exc}")
+    tok_candidates = [max_tokens]
+    for fallback_tok in (16384, 8192):
+        if fallback_tok < tok_candidates[-1]:
+            tok_candidates.append(fallback_tok)
+
+    use_dt = disable_thinking
+    idx = 0
+    while idx < len(tok_candidates):
+        tok_limit = tok_candidates[idx]
+        try:
+            return _post_stream(tok_limit, use_dt)
+        except urllib.error.HTTPError as he:
+            detail = he.read().decode("utf-8", errors="replace")[:400]
+            low = detail.lower()
+            if he.code == 400 and use_dt and ("thinking" in low or "unknown" in low or "extra" in low or "unrecognized" in low):
+                use_dt = False
+                continue
+            if he.code == 400 and "max_tokens" in low and idx + 1 < len(tok_candidates):
+                idx += 1
+                continue
+            raise RuntimeError(f"LLM API 请求失败 (HTTP {he.code}): {detail}")
+        except Exception as exc:
+            raise RuntimeError(f"LLM API 调用异常: {exc}")
+
+    raise RuntimeError("LLM API 请求失败: 无法匹配可用的 max_tokens 配置")
 
 
 def _parse_json_lenient(text: str) -> Any:
@@ -198,12 +223,14 @@ def ideate_themes_with_ai(title: str, artist: str, duration: float, bpm: float,
 
     last_err = ""
     for attempt in range(2):
-        # Allocate generous token budget (reasoning tokens + final JSON output)
-        content, finish_reason = _call_llm_raw(
+        # Allocate generous token budget (reasoning tokens + final JSON output);
+        # if attempt 0 truncates or fails parsing, disable verbose thinking on attempt 1 for fast convergence.
+        content, finish_reason, reasoning_chars = _call_llm_raw(
             [{"role": "system", "content": sys_prompt}, {"role": "user", "content": user_prompt}],
             temperature=0.85 if attempt == 0 else 0.5,
             json_mode=True,
-            max_tokens=8192,
+            max_tokens=16384,
+            disable_thinking=(attempt > 0),
         )
         try:
             parsed = _parse_json_lenient(content)
@@ -230,7 +257,7 @@ def ideate_themes_with_ai(title: str, artist: str, duration: float, bpm: float,
                 })
             return result
         except Exception as exc:
-            last_err = f"{exc} (finish_reason={finish_reason}, len={len(content)})"
+            last_err = f"{exc} (finish_reason={finish_reason}, len={len(content)}, reasoning={reasoning_chars})"
 
     raise RuntimeError(f"AI 主题构思输出解析失败，请重试：{last_err}")
 
@@ -270,10 +297,15 @@ def _extract_shots_and_python(raw_text: str) -> tuple[list[dict], str]:
     if m_py:
         code = m_py.group(1).strip()
     else:
-        # Fallback: extract largest ```python ... ``` code fence
+        # Fallback 1: extract largest ```python ... ``` code fence
         py_blocks = re.findall(r"```(?:python|py)?\n([\s\S]*?)```", raw_text)
         if py_blocks:
             code = max(py_blocks, key=len).strip()
+        else:
+            # Fallback 2: unclosed <SCENES_PY> block (e.g. closing tag dropped at boundary)
+            m_open = re.search(r"<SCENES_PY>([\s\S]+)$", raw_text, re.IGNORECASE)
+            if m_open and ("def build_router" in m_open.group(1) or "pixel_engine" in m_open.group(1)):
+                code = m_open.group(1).strip()
 
     # Clean accidental nested markdown fences inside <SCENES_PY>
     if code.startswith("```"):
@@ -360,38 +392,73 @@ def build_router():
         f"请立即输出 <SHOTS_JSON> 和完整的 <SCENES_PY>。"
     )
 
-    messages = [
+    base_messages = [
         {"role": "system", "content": sys_prompt},
         {"role": "user", "content": user_prompt},
     ]
+    messages = list(base_messages)
+
+    # Reasoning/thinking models (e.g. deepseek-flash) can spend 10k-16k tokens on internal CoT
+    # before writing code, causing finish_reason=length truncation. Disable verbose thinking for
+    # long codegen by default (overridable via LLM_CODEGEN_THINKING=1); unsupported endpoints
+    # automatically strip the field in _call_llm_raw.
+    allow_codegen_thinking = os.environ.get("LLM_CODEGEN_THINKING", "0").strip().lower() in ("1", "true", "yes")
 
     last_err = ""
     for attempt in range(max_heal_attempts + 1):
-        raw_text, finish_reason = _call_llm_raw(
+        use_disable_thinking = (not allow_codegen_thinking) or (attempt > 0)
+        raw_text, finish_reason, reasoning_chars = _call_llm_raw(
             messages,
             temperature=0.78 if attempt == 0 else 0.35,
             json_mode=False,
-            max_tokens=16384,
+            max_tokens=32768,
+            disable_thinking=use_disable_thinking,
         )
+
+        # If truncated mid-<SCENES_PY>, attempt one seamless continuation instead of discarding everything
+        if finish_reason == "length" and "<SCENES_PY>" in raw_text.upper() and "</SCENES_PY>" not in raw_text.upper():
+            cont_msgs = list(messages) + [
+                {"role": "assistant", "content": raw_text},
+                {"role": "user", "content": "输出被截断，请紧接着上一行末尾继续补全剩余的 Python 代码并以 </SCENES_PY> 结束，不要重复前面已写内容。"},
+            ]
+            cont_text, cont_finish, _ = _call_llm_raw(
+                cont_msgs,
+                temperature=0.2,
+                json_mode=False,
+                max_tokens=16384,
+                disable_thinking=True,
+            )
+            raw_text = raw_text + "\n" + cont_text
+            finish_reason = cont_finish
+
         try:
             shots_meta, code = _extract_shots_and_python(raw_text)
         except Exception as parse_err:
-            last_err = f"输出格式提取失败 (finish_reason={finish_reason}): {parse_err}"
-            messages.append({"role": "assistant", "content": raw_text[-1500:]})
-            messages.append({
-                "role": "user",
-                "content": f"上一次输出未正确闭合 <SHOTS_JSON> 与 <SCENES_PY> 标签（{last_err}）。请保持代码精炼完整（约 200 行）并完整闭合标签后重新输出。",
-            })
+            last_err = f"输出格式提取失败 (finish_reason={finish_reason}, content_len={len(raw_text)}, reasoning={reasoning_chars}): {parse_err}"
+            if finish_reason == "length":
+                # Reset to clean base prompt (do not bloat history with truncated fragments)
+                messages = list(base_messages) + [{
+                    "role": "user",
+                    "content": "请务必简洁紧凑（scenes.py 控制在 160-220 行，使用 6 个原创场景函数 + 参数表驱动全部分镜），直接输出完整的 <SHOTS_JSON>...</SHOTS_JSON> 与 <SCENES_PY>...</SCENES_PY>。",
+                }]
+            else:
+                messages.append({"role": "assistant", "content": raw_text[-1500:]})
+                messages.append({
+                    "role": "user",
+                    "content": f"上一次输出未正确闭合 <SHOTS_JSON> 与 <SCENES_PY> 标签（{last_err}）。请保持代码精炼完整（约 200 行）并完整闭合标签后重新输出。",
+                })
             continue
 
         safe_ok, safe_err = validate_generated_scenes_code(code)
         if not safe_ok:
             last_err = f"代码安全/语法校验未通过: {safe_err}"
-            messages.append({"role": "assistant", "content": raw_text[-1500:]})
-            messages.append({
-                "role": "user",
-                "content": f"你的 <SCENES_PY> 未通过安全或语法校验：{safe_err}。请修复后重新输出完整的 <SHOTS_JSON> 和 <SCENES_PY>。",
-            })
+            messages = list(base_messages) + [
+                {"role": "assistant", "content": f"<SCENES_PY>\n{code}\n</SCENES_PY>"},
+                {
+                    "role": "user",
+                    "content": f"你的 <SCENES_PY> 未通过安全或语法校验：{safe_err}。请修复后重新输出完整的 <SHOTS_JSON> 和 <SCENES_PY>。",
+                },
+            ]
             continue
 
         exec_ok, exec_err = preview_validator(code)
@@ -412,10 +479,12 @@ def build_router():
             return norm_shots, code
 
         last_err = f"运行预览渲染报错: {exec_err}"
-        messages.append({"role": "assistant", "content": raw_text[-1500:]})
-        messages.append({
-            "role": "user",
-            "content": f"你的 <SCENES_PY> 在执行渲染预览时报错：\n{exec_err}\n请修复该错误，并重新输出完整的 <SHOTS_JSON> 与 <SCENES_PY>。",
-        })
+        messages = list(base_messages) + [
+            {"role": "assistant", "content": f"<SCENES_PY>\n{code}\n</SCENES_PY>"},
+            {
+                "role": "user",
+                "content": f"你的 <SCENES_PY> 在执行渲染预览时报错：\n{exec_err}\n请修复该错误，并重新输出完整的 <SHOTS_JSON> 与 <SCENES_PY>。",
+            },
+        ]
 
     raise RuntimeError(f"AI 自主生成场景代码经 {max_heal_attempts + 1} 轮自愈后仍未通过：{last_err}")
