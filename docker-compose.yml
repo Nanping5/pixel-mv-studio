@@ -1,0 +1,13 @@
+services:
+  pixel-mv-studio:
+    build: .
+    container_name: pixel-mv-studio
+    restart: unless-stopped
+    ports:
+      - "${PORT:-8000}:8000"
+    env_file:
+      - .env
+    volumes:
+      - ./data:/app/data
+      # 可选：挂载开源中文点阵字体（例如 zpix.ttf）
+      # - ./assets/fonts/zpix.ttf:/app/assets/fonts/zpix.ttf:ro
