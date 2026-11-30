@@ -5,7 +5,9 @@ import {
   fetchDeviceJobs,
   fetchHealth,
   fetchJob,
+  importOnlineTrack,
   submitRenderJob,
+  updateJobLyrics,
   uploadTrack,
   withDeviceParam,
 } from "./api";
@@ -21,6 +23,7 @@ import type {
   DeviceEventPayload,
   HealthInfo,
   JobRecord,
+  OnlineMusicTrack,
   ShotPreset,
   SubtitleTheme,
 } from "./types";
@@ -50,6 +53,7 @@ export default function App() {
 
   const [audioFile, setAudioFile] = useState<File | null>(null);
   const [lrcFile, setLrcFile] = useState<File | null>(null);
+  const [selectedOnlineTrack, setSelectedOnlineTrack] = useState<OnlineMusicTrack | null>(null);
   const [currentJob, setCurrentJob] = useState<JobRecord | null>(null);
   const [activeJob, setActiveJob] = useState<JobRecord | null>(null);
   const [completedToast, setCompletedToast] = useState<DeviceEventPayload | null>(null);
@@ -57,6 +61,9 @@ export default function App() {
   const [titleInput, setTitleInput] = useState("");
   const [artistInput, setArtistInput] = useState("");
   const [bpmInput, setBpmInput] = useState("");
+  const [lrcDraft, setLrcDraft] = useState("");
+  const [lrcSaving, setLrcSaving] = useState(false);
+  const [lrcSaveMsg, setLrcSaveMsg] = useState("");
   const [selectedThemeId, setSelectedThemeId] = useState<string | null>(null);
   const [shotCount, setShotCount] = useState<ShotPreset>(16);
   const [aspectRatio, setAspectRatio] = useState<AspectRatio>("16:9");
@@ -181,6 +188,8 @@ export default function App() {
       setTitleInput(fresh.title || "");
       setArtistInput(fresh.artist || "");
       setBpmInput(String(fresh.bpm));
+      setLrcDraft(fresh.lrc_text || "");
+      setLrcSaveMsg("");
       setSelectedThemeId(fresh.theme_id);
       setShotCount((fresh.shot_count || 16) as ShotPreset);
       setAspectRatio(fresh.aspect_ratio || "16:9");
@@ -190,6 +199,7 @@ export default function App() {
     } catch {
       if (typeof jobOrId !== "string") {
         setCurrentJob(jobOrId);
+        setLrcDraft(jobOrId.lrc_text || "");
         setRoute(jobOrId.status === "analyzed" ? "step2" : "step3");
       }
     }
@@ -200,6 +210,9 @@ export default function App() {
     setConfigErr("");
     setAudioFile(null);
     setLrcFile(null);
+    setSelectedOnlineTrack(null);
+    setLrcDraft("");
+    setLrcSaveMsg("");
     setSelectedThemeId(null);
     setRoute("step1");
     window.scrollTo(0, 0);
@@ -214,18 +227,22 @@ export default function App() {
   };
 
   const handleAnalyze = async () => {
-    if (!audioFile || !lrcFile) {
-      setUploadErr("请同时选择音频文件与 .LRC 歌词文件。");
+    if (!audioFile && !selectedOnlineTrack) {
+      setUploadErr("请选择本地音频文件，或从在线搜索结果中选定一首曲目。");
       return;
     }
     setAnalyzing(true);
     setUploadErr("");
     try {
-      const created = await uploadTrack(audioFile, lrcFile);
+      const created = selectedOnlineTrack
+        ? await importOnlineTrack(selectedOnlineTrack.source, selectedOnlineTrack.track_id, lrcFile)
+        : await uploadTrack(audioFile as File, lrcFile);
       setCurrentJob(created);
       setTitleInput(created.title || "");
       setArtistInput(created.artist || "");
       setBpmInput(String(created.bpm));
+      setLrcDraft(created.lrc_text || "");
+      setLrcSaveMsg("");
       setSelectedThemeId(null);
       setShotCount(16);
       setAspectRatio("16:9");
@@ -236,6 +253,23 @@ export default function App() {
       setUploadErr((e as Error).message);
     } finally {
       setAnalyzing(false);
+    }
+  };
+
+  const handleSaveLrcDraft = async () => {
+    if (!currentJob) return;
+    setLrcSaving(true);
+    setLrcSaveMsg("");
+    setConfigErr("");
+    try {
+      const updated = await updateJobLyrics(currentJob.job_id, lrcDraft);
+      setCurrentJob(updated);
+      setLrcDraft(updated.lrc_text || "");
+      setLrcSaveMsg(`已保存（${updated.lyrics.length} 句）`);
+    } catch (e) {
+      setConfigErr((e as Error).message);
+    } finally {
+      setLrcSaving(false);
     }
   };
 
@@ -252,6 +286,7 @@ export default function App() {
         title: titleInput.trim(),
         artist: artistInput.trim(),
         bpm_override: parseFloat(bpmInput) || null,
+        lrc_text: lrcDraft !== (currentJob.lrc_text || "") ? lrcDraft : undefined,
         ...(selectedThemeId === "custom" ? { custom_theme: { ...customTheme, subtitle_theme: subtitleTheme } } : {}),
       });
       setCurrentJob(queued);
@@ -359,13 +394,16 @@ export default function App() {
 
             {route === "step1" && (
               <StepUploadPage
+                health={health}
                 audioFile={audioFile}
                 lrcFile={lrcFile}
+                selectedOnlineTrack={selectedOnlineTrack}
                 analyzing={analyzing}
                 errorMsg={uploadErr}
                 hasActiveJob={Boolean(activeJob && ACTIVE_STATUSES.has(activeJob.status))}
                 onSelectAudio={setAudioFile}
                 onSelectLrc={setLrcFile}
+                onSelectOnlineTrack={setSelectedOnlineTrack}
                 onBackHome={() => { setRoute("home"); window.scrollTo(0, 0); }}
                 onNextAnalyze={handleAnalyze}
                 onGoActiveJob={() => activeJob && openJobDetail(activeJob)}
@@ -378,6 +416,9 @@ export default function App() {
                 titleInput={titleInput}
                 artistInput={artistInput}
                 bpmInput={bpmInput}
+                lrcDraft={lrcDraft}
+                lrcSaving={lrcSaving}
+                lrcSaveMsg={lrcSaveMsg}
                 selectedThemeId={selectedThemeId}
                 shotCount={shotCount}
                 aspectRatio={aspectRatio}
@@ -388,6 +429,8 @@ export default function App() {
                 onChangeTitle={setTitleInput}
                 onChangeArtist={setArtistInput}
                 onChangeBpm={setBpmInput}
+                onChangeLrcDraft={(v) => { setLrcDraft(v); setLrcSaveMsg(""); }}
+                onSaveLrcDraft={handleSaveLrcDraft}
                 onSelectTheme={(id, defSub) => {
                   setSelectedThemeId(id);
                   if (defSub) setSubtitleTheme(defSub);

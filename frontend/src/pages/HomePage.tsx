@@ -54,8 +54,8 @@ export const HomePage: React.FC<HomePageProps> = ({
         <div className="flow-grid">
           <article className="flow-card">
             <span className="flow-num">01</span>
-            <h3>上传音轨与 .LRC</h3>
-            <p>拖入音频与标准时间轴歌词，自动解析 BPM、频段能量，并由 AI 自主构思 5 套差异化像素主题。</p>
+            <h3>上传或在线搜歌</h3>
+            <p>支持本地上传音频或在线搜索合法曲源；.LRC 歌词可选上传，未上传时可自动调用云端 ASR 识别生成带时间戳歌词。</p>
           </article>
 
           <article className="flow-card">

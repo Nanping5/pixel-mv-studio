@@ -49,6 +49,35 @@ LLM_MODEL = os.environ.get("LLM_MODEL", "gpt-4o-mini").strip()
 LLM_TIMEOUT_SEC = float(os.environ.get("LLM_TIMEOUT_SEC", "120"))
 ANTHROPIC_VERSION = os.environ.get("ANTHROPIC_VERSION", "2023-06-01").strip()
 
+# Optional Cloud ASR config (OpenAI Audio Transcriptions compatible — defaults to Groq Free Tier)
+def _env_bool(name: str, default: bool) -> bool:
+    raw = os.environ.get(name)
+    if raw is None or not raw.strip():
+        return default
+    return raw.strip().lower() in ("1", "true", "yes", "on")
+
+
+ASR_ENABLED = _env_bool("ASR_ENABLED", True)
+ASR_API_KEY = os.environ.get("ASR_API_KEY", "").strip()
+ASR_BASE_URL = os.environ.get("ASR_BASE_URL", "https://api.groq.com/openai/v1").rstrip("/")
+ASR_MODEL = os.environ.get("ASR_MODEL", "whisper-large-v3-turbo").strip()
+ASR_LANGUAGE = os.environ.get("ASR_LANGUAGE", "").strip()  # Empty = auto-detect
+ASR_TIMEOUT_SEC = float(os.environ.get("ASR_TIMEOUT_SEC", "120"))
+ASR_MAX_FILE_MB = float(os.environ.get("ASR_MAX_FILE_MB", "24"))  # Stay below Groq 25MB free-tier cap
+ASR_READY = bool(ASR_ENABLED and ASR_API_KEY)
+
+# Optional Online Music Search & Import (independently toggleable; legal ToS-compliant sources only)
+ONLINE_MUSIC_ENABLED = _env_bool("ONLINE_MUSIC_ENABLED", True)
+ONLINE_MUSIC_TIMEOUT_SEC = float(os.environ.get("ONLINE_MUSIC_TIMEOUT_SEC", "20"))
+JAMENDO_CLIENT_ID = os.environ.get("JAMENDO_CLIENT_ID", "").strip()
+ITUNES_COUNTRY = os.environ.get("ITUNES_COUNTRY", "us").strip().lower() or "us"
+ONLINE_MUSIC_SOURCES = [
+    s.strip().lower()
+    for s in os.environ.get("ONLINE_MUSIC_SOURCES", "audius,itunes,jamendo").split(",")
+    if s.strip()
+]
+ALLOWED_AUDIO_EXTS = frozenset({".mp3", ".wav", ".flac", ".m4a", ".ogg", ".webm", ".aac"})
+
 
 def discover_skill_dir() -> Path:
     candidates = [

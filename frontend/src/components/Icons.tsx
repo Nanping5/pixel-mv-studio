@@ -56,3 +56,16 @@ export const CloseIcon: React.FC<IconProps> = ({ size = 18 }) => (
     <path d="M19 5L5 19" />
   </svg>
 );
+
+export const SearchIcon: React.FC<IconProps> = ({ size = 18 }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="square" aria-hidden="true">
+    <circle cx="11" cy="11" r="7" />
+    <path d="M16.5 16.5L21 21" />
+  </svg>
+);
+
+export const EditIcon: React.FC<IconProps> = ({ size = 16 }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="square" aria-hidden="true">
+    <path d="M4 20H8L19 9L15 5L4 16V20Z" />
+  </svg>
+);

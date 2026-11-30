@@ -4,12 +4,16 @@ import asyncio
 import json
 import re
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, File, Header, HTTPException, Query, UploadFile
+from fastapi import FastAPI, File, Form, Header, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from .config import (
+    ASR_ENABLED,
+    ASR_MAX_FILE_MB,
+    ASR_MODEL,
+    ASR_READY,
     DEFAULT_PIXEL_FONT,
     FILE_TTL_SECONDS,
     FRONTEND_DIR,
@@ -19,12 +23,14 @@ from .config import (
     LLM_PROTOCOL_NAME,
     MAX_AUDIO_DURATION_SEC,
     MAX_UPLOAD_MB,
+    ONLINE_MUSIC_ENABLED,
     RENDER_WORKERS,
     SKILL_DIR,
 )
 from .db import db
+from .music_search import fetch_online_track_audio, get_available_music_sources, search_online_music
 from .pipeline import pipeline
-from .schemas import SubmitRenderRequest
+from .schemas import SubmitRenderRequest, UpdateLyricsRequest
 
 _DEVICE_RE = re.compile(r"^[a-zA-Z0-9_-]{8,64}$")
 
@@ -62,6 +68,14 @@ def health():
         "llm_protocol": LLM_PROTOCOL,
         "llm_protocol_name": LLM_PROTOCOL_NAME,
         "llm_model": LLM_MODEL if LLM_API_KEY else "UNCONFIGURED",
+        "features": {
+            "asr_enabled": ASR_ENABLED,
+            "asr_ready": ASR_READY,
+            "asr_model": ASR_MODEL if ASR_READY else None,
+            "asr_max_file_mb": ASR_MAX_FILE_MB,
+            "online_music_enabled": ONLINE_MUSIC_ENABLED,
+            "online_music_sources": get_available_music_sources(),
+        },
         "limits": {
             "max_upload_mb": MAX_UPLOAD_MB,
             "max_duration_sec": int(MAX_AUDIO_DURATION_SEC),
@@ -83,37 +97,41 @@ def list_device_jobs(x_device_id: str | None = Header(default=None)):
     return {"jobs": jobs}
 
 
+def _decode_optional_lrc(raw_lrc: bytes | None) -> str | None:
+    if raw_lrc is None:
+        return None
+    if not raw_lrc.strip():
+        raise HTTPException(status_code=400, detail="上传的 .LRC 歌词文件内容为空。")
+    for enc in ("utf-8-sig", "utf-8", "gb18030"):
+        try:
+            return raw_lrc.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    raise HTTPException(status_code=400, detail=".LRC 歌词文件编码无法识别，请使用 UTF-8 编码。")
+
+
 @app.post("/api/jobs/upload")
 async def upload_audio(
     audio: UploadFile = File(...),
-    lrc: UploadFile = File(...),
+    lrc: UploadFile | None = File(default=None),
     x_device_id: str | None = Header(default=None),
 ):
-    """Step 1: Upload audio + required .lrc lyrics -> extract BPM & AI autonomous theme ideation."""
+    """Step 1: Upload audio + optional .lrc lyrics.
+    Priority: uploaded .lrc is used first when provided; otherwise Cloud ASR generates timestamped LRC.
+    """
     device_id = _validate_device_id(x_device_id)
     if db.count_active_device_renders(device_id) >= 1:
         raise HTTPException(status_code=409, detail="当前设备已有正在生成中的视频任务（每设备最多并行 1 个），请等待其完成后再新建任务。")
     if not audio.filename:
         raise HTTPException(status_code=400, detail="请上传音频文件。")
-    if not lrc.filename:
-        raise HTTPException(status_code=400, detail="请同时上传 .LRC 歌词文件。")
     audio_bytes = await audio.read()
     if len(audio_bytes) < 1024:
         raise HTTPException(status_code=400, detail="音频文件为空或损坏。")
 
-    raw_lrc = await lrc.read()
-    if not raw_lrc.strip():
-        raise HTTPException(status_code=400, detail=".LRC 歌词文件内容为空。")
-
-    lrc_text = None
-    for enc in ("utf-8-sig", "utf-8", "gb18030"):
-        try:
-            lrc_text = raw_lrc.decode(enc)
-            break
-        except UnicodeDecodeError:
-            continue
-    if not lrc_text:
-        raise HTTPException(status_code=400, detail=".LRC 歌词文件编码无法识别，请使用 UTF-8 编码。")
+    lrc_text: str | None = None
+    if lrc is not None and lrc.filename:
+        raw_lrc = await lrc.read()
+        lrc_text = _decode_optional_lrc(raw_lrc)
 
     try:
         return await asyncio.to_thread(
@@ -125,6 +143,83 @@ async def upload_audio(
         raise HTTPException(status_code=503, detail=str(re_err))
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.get("/api/music/search")
+async def music_search(
+    q: str = Query(..., min_length=1, max_length=100),
+    source: str = Query(default="all"),
+    limit: int = Query(default=8, ge=1, le=15),
+    x_device_id: str | None = Header(default=None),
+):
+    """Optional legal online music search (Audius / iTunes 30s preview / Jamendo CC)."""
+    _validate_device_id(x_device_id)
+    try:
+        return await asyncio.to_thread(search_online_music, q, source, limit)
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except RuntimeError as re_err:
+        raise HTTPException(status_code=503, detail=str(re_err))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.post("/api/jobs/import-online")
+async def import_online_track(
+    source: str = Form(...),
+    track_id: str = Form(...),
+    lrc: UploadFile | None = File(default=None),
+    x_device_id: str | None = Header(default=None),
+):
+    """Import audio from a searched legal online music track + optional .LRC file."""
+    device_id = _validate_device_id(x_device_id)
+    if db.count_active_device_renders(device_id) >= 1:
+        raise HTTPException(status_code=409, detail="当前设备已有正在生成中的视频任务（每设备最多并行 1 个），请等待其完成后再新建任务。")
+
+    lrc_text: str | None = None
+    if lrc is not None and lrc.filename:
+        raw_lrc = await lrc.read()
+        lrc_text = _decode_optional_lrc(raw_lrc)
+
+    try:
+        filename, audio_bytes, meta = await asyncio.to_thread(fetch_online_track_audio, source, track_id)
+        return await asyncio.to_thread(
+            pipeline.create_and_analyze,
+            device_id,
+            filename,
+            audio_bytes,
+            lrc_text,
+            title_override=meta.get("title"),
+            artist_override=meta.get("artist"),
+            audio_source={
+                "type": "online",
+                "source": meta.get("source"),
+                "track_id": meta.get("track_id"),
+                "audio_type": meta.get("audio_type"),
+            },
+        )
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except RuntimeError as re_err:
+        raise HTTPException(status_code=503, detail=str(re_err))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.put("/api/jobs/{job_id}/lyrics")
+def update_job_lyrics(
+    job_id: str,
+    req: UpdateLyricsRequest,
+    x_device_id: str | None = Header(default=None),
+):
+    """Save user-edited timestamped LRC lyrics (e.g. proofreading cloud ASR output)."""
+    device_id = _validate_device_id(x_device_id)
+    try:
+        return pipeline.update_job_lyrics(job_id, device_id, req.lrc_text)
+    except KeyError as ke:
+        raise HTTPException(status_code=404, detail=str(ke))
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
 
 
 @app.get("/api/jobs/{job_id}")

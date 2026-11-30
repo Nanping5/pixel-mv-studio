@@ -3,6 +3,7 @@ import type {
   CustomThemeConfig,
   HealthInfo,
   JobRecord,
+  OnlineMusicSearchResponse,
   ShotPreset,
   SubtitleTheme,
 } from "./types";
@@ -56,11 +57,36 @@ export function fetchJob(jobId: string): Promise<JobRecord> {
   return apiJson<JobRecord>(`/api/jobs/${jobId}`);
 }
 
-export function uploadTrack(audio: File, lrc: File): Promise<JobRecord> {
+export function uploadTrack(audio: File, lrc: File | null): Promise<JobRecord> {
   const fd = new FormData();
   fd.append("audio", audio);
-  fd.append("lrc", lrc);
+  if (lrc) {
+    fd.append("lrc", lrc);
+  }
   return apiJson<JobRecord>("/api/jobs/upload", { method: "POST", body: fd });
+}
+
+export function searchOnlineMusic(q: string, source = "all"): Promise<OnlineMusicSearchResponse> {
+  const qs = new URLSearchParams({ q, source, limit: "10" });
+  return apiJson<OnlineMusicSearchResponse>(`/api/music/search?${qs.toString()}`);
+}
+
+export function importOnlineTrack(source: string, trackId: string, lrc: File | null): Promise<JobRecord> {
+  const fd = new FormData();
+  fd.append("source", source);
+  fd.append("track_id", trackId);
+  if (lrc) {
+    fd.append("lrc", lrc);
+  }
+  return apiJson<JobRecord>("/api/jobs/import-online", { method: "POST", body: fd });
+}
+
+export function updateJobLyrics(jobId: string, lrcText: string): Promise<JobRecord> {
+  return apiJson<JobRecord>(`/api/jobs/${jobId}/lyrics`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ lrc_text: lrcText }),
+  });
 }
 
 export interface SubmitRenderPayload {
@@ -73,6 +99,7 @@ export interface SubmitRenderPayload {
   bpm_override: number | null;
   custom_theme?: CustomThemeConfig;
   crf?: number;
+  lrc_text?: string;
 }
 
 export function submitRenderJob(jobId: string, payload: SubmitRenderPayload): Promise<JobRecord> {

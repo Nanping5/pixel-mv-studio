@@ -1,6 +1,6 @@
-import React from "react";
+import React, { useState } from "react";
 import { formatSec } from "../api";
-import { ArrowLeftIcon, ArrowRightIcon } from "../components/Icons";
+import { ArrowLeftIcon, ArrowRightIcon, DownloadIcon, EditIcon } from "../components/Icons";
 import type {
   AspectRatio,
   CustomThemeConfig,
@@ -15,6 +15,9 @@ interface StepConfigPageProps {
   titleInput: string;
   artistInput: string;
   bpmInput: string;
+  lrcDraft: string;
+  lrcSaving: boolean;
+  lrcSaveMsg: string;
   selectedThemeId: string | null;
   shotCount: ShotPreset;
   aspectRatio: AspectRatio;
@@ -25,6 +28,8 @@ interface StepConfigPageProps {
   onChangeTitle: (v: string) => void;
   onChangeArtist: (v: string) => void;
   onChangeBpm: (v: string) => void;
+  onChangeLrcDraft: (v: string) => void;
+  onSaveLrcDraft: () => void;
   onSelectTheme: (id: string, defaultSub?: SubtitleTheme) => void;
   onChangeShotCount: (n: ShotPreset) => void;
   onChangeAspect: (r: AspectRatio) => void;
@@ -47,6 +52,9 @@ export const StepConfigPage: React.FC<StepConfigPageProps> = ({
   titleInput,
   artistInput,
   bpmInput,
+  lrcDraft,
+  lrcSaving,
+  lrcSaveMsg,
   selectedThemeId,
   shotCount,
   aspectRatio,
@@ -57,6 +65,8 @@ export const StepConfigPage: React.FC<StepConfigPageProps> = ({
   onChangeTitle,
   onChangeArtist,
   onChangeBpm,
+  onChangeLrcDraft,
+  onSaveLrcDraft,
   onSelectTheme,
   onChangeShotCount,
   onChangeAspect,
@@ -66,6 +76,24 @@ export const StepConfigPage: React.FC<StepConfigPageProps> = ({
   onSubmitQueue,
 }) => {
   const allThemes: ThemeOption[] = [...(job.suggested_themes || []), CUSTOM_CARD];
+  const [lrcOpen, setLrcOpen] = useState(job.lyrics_source === "cloud_asr");
+
+  const lyricsBadgeText =
+    job.lyrics_source === "cloud_asr"
+      ? `云端 ASR 自动识别 (${job.asr_meta?.model || "Whisper"})`
+      : job.lyrics_source === "edited_lrc"
+      ? "已手动校对 .LRC"
+      : "用户上传 .LRC";
+
+  const handleDownloadLrc = () => {
+    const blob = new Blob([lrcDraft || ""], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${titleInput.trim() || job.title || "lyrics"}.lrc`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
 
   return (
     <div className="stage-card">
@@ -101,6 +129,68 @@ export const StepConfigPage: React.FC<StepConfigPageProps> = ({
             ))}
           </div>
         </div>
+      </div>
+
+      {/* Inspect / Edit / Export Timestamped LRC Lyrics (especially useful for Cloud ASR results) */}
+      <div className="lrc-panel">
+        <div className="lrc-panel-head">
+          <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+            <span className={`stamp ${job.lyrics_source === "cloud_asr" ? "stamp-yellow" : "stamp-black"}`}>
+              {lyricsBadgeText}
+            </span>
+            <span className="mono" style={{ fontSize: 13, fontWeight: 800 }}>
+              共 {job.lyrics.length} 句时间轴歌词
+            </span>
+            {job.lyrics_source === "cloud_asr" && (
+              <span style={{ fontSize: 13, color: "var(--ink-muted)" }}>
+                建议核对识别文字与时间轴，可随时修改或导出 .LRC
+              </span>
+            )}
+          </div>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            <button type="button" className="btn btn-sm" onClick={handleDownloadLrc} disabled={!lrcDraft.trim()}>
+              <DownloadIcon size={14} />
+              <span>导出 .LRC</span>
+            </button>
+            <button type="button" className="btn btn-sm btn-black" onClick={() => setLrcOpen((v) => !v)}>
+              <EditIcon size={14} />
+              <span>{lrcOpen ? "收起歌词编辑器" : "查看 / 编辑 LRC"}</span>
+            </button>
+          </div>
+        </div>
+
+        {lrcOpen && (
+          <>
+            <textarea
+              className="lrc-editor-area"
+              aria-label="LRC 歌词时间轴编辑框"
+              value={lrcDraft}
+              onChange={(e) => onChangeLrcDraft(e.target.value)}
+              placeholder="[00:12.50] 第一句歌词"
+              disabled={lrcSaving || submitting}
+            />
+            <div className="lrc-panel-actions">
+              <span className="mono" style={{ fontSize: 12, color: "var(--ink-muted)" }}>
+                格式：[MM:SS.xx] 歌词文本（留空可渲染为无字幕纯器乐 MV）
+              </span>
+              <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                {lrcSaveMsg && (
+                  <span className="mono" style={{ fontSize: 12, fontWeight: 800, color: "var(--green)" }}>
+                    {lrcSaveMsg}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  className="btn btn-sm btn-yellow"
+                  disabled={lrcSaving || submitting}
+                  onClick={onSaveLrcDraft}
+                >
+                  {lrcSaving ? "保存解析中..." : "保存歌词校对"}
+                </button>
+              </div>
+            </div>
+          </>
+        )}
       </div>
 
       {/* Clean 3-column theme cards */}

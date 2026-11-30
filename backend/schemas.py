@@ -26,3 +26,9 @@ class SubmitRenderRequest(BaseModel):
     artist: Optional[str] = None
     bpm_override: Optional[float] = Field(None, gt=30.0, lt=260.0)
     crf: int = Field(21, ge=15, le=26)
+    lrc_text: Optional[str] = None
+
+
+class UpdateLyricsRequest(BaseModel):
+    """Allow users to inspect and edit LRC lyrics (including cloud ASR results) before rendering."""
+    lrc_text: str = Field(..., description="Standard timestamped LRC content")

@@ -17,8 +17,10 @@ from pathlib import Path
 from typing import Any
 import numpy as np
 
+from .asr import lyrics_list_to_lrc, transcribe_audio_to_lrc
 from .code_guard import validate_generated_scenes_code
 from .config import (
+    ALLOWED_AUDIO_EXTS,
     CLEANUP_INTERVAL_SEC,
     DEFAULT_PIXEL_FONT,
     FILE_TTL_SECONDS,
@@ -153,16 +155,30 @@ class StudioPipeline:
         except ValueError:
             return 0
 
-    def create_and_analyze(self, device_id: str, audio_filename: str, audio_bytes: bytes,
-                           lrc_text: str) -> dict[str, Any]:
+    def create_and_analyze(
+        self,
+        device_id: str,
+        audio_filename: str,
+        audio_bytes: bytes,
+        lrc_text: str | None = None,
+        *,
+        title_override: str | None = None,
+        artist_override: str | None = None,
+        audio_source: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         if len(audio_bytes) > MAX_UPLOAD_MB * 1024 * 1024:
             raise ValueError(f"音频文件超过上限（最大 {MAX_UPLOAD_MB} MB）")
+
+        ext = Path(audio_filename).suffix.lower() or ".mp3"
+        if ext not in ALLOWED_AUDIO_EXTS:
+            raise ValueError(
+                f"不支持的音频格式 {ext}。支持的格式：{', '.join(sorted(ALLOWED_AUDIO_EXTS))}"
+            )
 
         job_id = uuid.uuid4().hex[:10]
         jdir = self.job_dir(job_id)
         jdir.mkdir(parents=True, exist_ok=True)
 
-        ext = Path(audio_filename).suffix.lower() or ".mp3"
         audio_path = jdir / f"source_audio{ext}"
         audio_path.write_bytes(audio_bytes)
 
@@ -174,7 +190,7 @@ class StudioPipeline:
         )
         if res.returncode != 0:
             shutil.rmtree(jdir, ignore_errors=True)
-            raise RuntimeError(f"音频分析失败: {res.stderr or res.stdout}")
+            raise RuntimeError(f"音频分析失败，请确认文件为有效音频格式: {(res.stderr or res.stdout)[:300]}")
 
         aj = json.loads((analysis_dir / "audio_analysis.json").read_text(encoding="utf-8"))
         duration = float(aj.get("duration") or aj["metadata"]["duration"])
@@ -182,18 +198,40 @@ class StudioPipeline:
             shutil.rmtree(jdir, ignore_errors=True)
             raise ValueError(f"音频时长 {duration:.0f}s 超过限制（最长 {int(MAX_AUDIO_DURATION_SEC)}s）")
 
-        lyrics = parse_lrc_text(lrc_text, duration)
-        if not lyrics:
-            shutil.rmtree(jdir, ignore_errors=True)
-            raise ValueError("未在 .LRC 文件中解析到带时间轴的有效歌词，请检查格式（如 [00:15.63] 歌词内容）。")
+        # Priority rule:
+        # 1. If user uploaded an LRC file (even alongside audio), strictly prefer the uploaded LRC
+        #    and skip cloud ASR (saves free quota & honors user-verified timestamps).
+        # 2. If only audio was provided, invoke Cloud ASR to transcribe & generate timestamped LRC.
+        asr_meta: dict[str, Any] | None = None
+        if lrc_text and lrc_text.strip():
+            lyrics_source = "uploaded_lrc"
+            effective_lrc = lrc_text.strip()
+            lyrics = parse_lrc_text(effective_lrc, duration)
+            if not lyrics:
+                shutil.rmtree(jdir, ignore_errors=True)
+                raise ValueError("未在上传的 .LRC 文件中解析到带时间轴的有效歌词，请检查格式（如 [00:15.63] 歌词内容）。")
+            normalized_lrc = lyrics_list_to_lrc(lyrics)
+        else:
+            lyrics_source = "cloud_asr"
+            try:
+                asr_lrc, asr_meta = transcribe_audio_to_lrc(audio_path, duration=duration)
+            except Exception:
+                shutil.rmtree(jdir, ignore_errors=True)
+                raise
+            lyrics = parse_lrc_text(asr_lrc, duration)
+            if not lyrics:
+                shutil.rmtree(jdir, ignore_errors=True)
+                raise ValueError("云端语音识别未解析到带有效时间戳的歌词句，请手动上传 .LRC 或更换清晰人声音频。")
+            normalized_lrc = lyrics_list_to_lrc(lyrics)
+
         (jdir / "lyrics.json").write_text(json.dumps(lyrics, ensure_ascii=False, indent=2), encoding="utf-8")
 
         waveform = compute_waveform_peaks(audio_path, num_bars=120)
         tags = aj.get("metadata", {}).get("tags", {}) or {}
         stem = Path(audio_filename).stem
-        title = tags.get("TITLE") or tags.get("title") or stem
-        artist = tags.get("ARTIST") or tags.get("artist") or ""
-        if not artist and "-" in stem:
+        title = (title_override or "").strip() or tags.get("TITLE") or tags.get("title") or stem
+        artist = (artist_override or "").strip() or tags.get("ARTIST") or tags.get("artist") or ""
+        if not artist and "-" in stem and not title_override:
             parts = [p.strip() for p in stem.split("-", 1)]
             artist, title = parts[0], parts[1]
 
@@ -212,12 +250,17 @@ class StudioPipeline:
             "device_id": device_id,
             "status": "analyzed",
             "progress": 0,
-            "stage": "AI 已自主构思 5 套主题，请选择主题、分镜数与导出比例",
+            "stage": (
+                "云端 ASR 已生成 LRC 歌词，AI 已自主构思 5 套主题（可先校对歌词再提交生成）"
+                if lyrics_source == "cloud_asr"
+                else "AI 已自主构思 5 套主题，请选择主题、分镜数与导出比例"
+            ),
             "created_at": now,
             "expires_at": round(now + FILE_TTL_SECONDS, 2),
             "files_deleted": False,
             "audio_filename": audio_filename,
             "audio_path": str(audio_path),
+            "audio_source": audio_source or {"type": "local_upload", "source": "local"},
             "title": title,
             "artist": artist,
             "duration": round(duration, 2),
@@ -227,6 +270,9 @@ class StudioPipeline:
             "energy_profile": aj.get("energy_profile", []),
             "waveform": waveform,
             "lyrics": lyrics,
+            "lrc_text": normalized_lrc,
+            "lyrics_source": lyrics_source,
+            "asr_meta": asr_meta,
             "suggested_themes": suggested_themes,
             "theme_id": None,
             "theme_name": None,
@@ -241,6 +287,37 @@ class StudioPipeline:
             "queue_position": 0,
             "error": None,
         }
+        db.upsert_job(job)
+        return job
+
+    def update_job_lyrics(self, job_id: str, device_id: str, lrc_text: str) -> dict[str, Any]:
+        """Parse and save user-edited LRC text before rendering."""
+        job = db.get_job(job_id)
+        if not job or job["device_id"] != device_id:
+            raise KeyError("工程不存在或无访问权限")
+        if job.get("files_deleted"):
+            raise ValueError("该工程资源文件已超过 2 小时被自动清理，请重新上传。")
+        if job["status"] in ("queued", "generating", "rendering", "verifying"):
+            raise ValueError("任务正在生成中，无法修改歌词。")
+
+        raw = (lrc_text or "").strip()
+        duration = float(job.get("duration") or 300.0)
+        if not raw:
+            lyrics: list[dict] = []
+            normalized = ""
+        else:
+            lyrics = parse_lrc_text(raw, duration)
+            if not lyrics:
+                raise ValueError("未能解析到带时间轴的歌词，请确保每行包含 [MM:SS.xx] 格式时间戳（例如 [00:12.50] 歌词内容）。")
+            normalized = lyrics_list_to_lrc(lyrics)
+
+        jdir = self.job_dir(job_id)
+        if jdir.is_dir():
+            (jdir / "lyrics.json").write_text(json.dumps(lyrics, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        job["lyrics"] = lyrics
+        job["lrc_text"] = normalized
+        job["lyrics_source"] = "edited_lrc"
         db.upsert_job(job)
         return job
 
@@ -288,6 +365,10 @@ class StudioPipeline:
             job["artist"] = payload["artist"]
         if payload.get("bpm_override"):
             job["bpm_override"] = float(payload["bpm_override"])
+
+        # Apply unsaved edited LRC text if provided inline on submit
+        if payload.get("lrc_text") is not None and payload["lrc_text"] != job.get("lrc_text"):
+            job = self.update_job_lyrics(job_id, device_id, str(payload["lrc_text"]))
 
         job["theme_id"] = theme["id"]
         job["theme_name"] = theme["name"]

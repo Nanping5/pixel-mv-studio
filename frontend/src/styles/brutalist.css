@@ -824,6 +824,223 @@ body {
   color: var(--ink-muted);
 }
 
+/* ---------------- MODE TABS, ONLINE MUSIC SEARCH & LRC EDITOR ---------------- */
+.mode-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  border: var(--bw) solid var(--black);
+  background: var(--paper);
+}
+
+.mode-tab {
+  min-height: 50px;
+  padding: 12px 16px;
+  border: none;
+  border-right: var(--bw) solid var(--black);
+  background: var(--white);
+  color: var(--black);
+  font-family: var(--font-mono);
+  font-size: 14px;
+  font-weight: 800;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+.mode-tab:last-child { border-right: none; }
+.mode-tab:hover:not(.is-active) { background: var(--paper); }
+.mode-tab.is-active {
+  background: var(--black);
+  color: var(--yellow);
+}
+
+.drop-card-wrap {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.drop-card-clear {
+  align-self: flex-end;
+  min-height: 34px;
+  padding: 4px 10px;
+  font-size: 12px;
+}
+
+.rule-note {
+  padding: 12px 16px;
+  border: 2px solid var(--black);
+  background: var(--paper);
+  font-size: 13px;
+  color: var(--ink-muted);
+  line-height: 1.55;
+}
+.rule-note strong { color: var(--black); }
+
+.search-bar-row {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.search-bar-row .field-input {
+  flex: 1 1 260px;
+  min-height: 48px;
+}
+
+.source-filter-row {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.source-chip {
+  min-height: 36px;
+  padding: 6px 12px;
+  border: 2px solid var(--black);
+  background: var(--white);
+  color: var(--black);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 800;
+  cursor: pointer;
+}
+.source-chip.is-active {
+  background: var(--black);
+  color: var(--yellow);
+}
+
+.track-results {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-height: 440px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.track-result-card {
+  border: var(--bw) solid var(--black);
+  background: var(--white);
+  padding: 14px 16px;
+  display: grid;
+  grid-template-columns: 64px 1fr auto;
+  gap: 14px;
+  align-items: center;
+}
+.track-result-card.is-selected {
+  background: var(--yellow);
+  box-shadow: var(--shadow-sm);
+}
+.track-result-card.is-disabled {
+  background: var(--paper);
+  opacity: 0.78;
+}
+
+.track-cover {
+  width: 64px;
+  height: 64px;
+  border: 2px solid var(--black);
+  background: var(--black);
+  object-fit: cover;
+  display: block;
+}
+.track-cover-placeholder {
+  width: 64px;
+  height: 64px;
+  border: 2px solid var(--black);
+  background: var(--black);
+  color: var(--yellow);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--font-mono);
+  font-weight: 800;
+  font-size: 12px;
+}
+
+.track-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.track-title-line {
+  font-size: 16px;
+  font-weight: 900;
+  line-height: 1.25;
+  word-break: break-word;
+}
+.track-sub-line {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+.track-badges {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 2px;
+}
+.track-audio-preview {
+  width: 100%;
+  max-width: 320px;
+  height: 32px;
+  margin-top: 6px;
+}
+
+.selected-online-box {
+  border: var(--bw) solid var(--black);
+  background: var(--yellow);
+  padding: 14px 16px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+/* STEP 2 LRC INSPECTOR & EDITOR */
+.lrc-panel {
+  border: var(--bw) solid var(--black);
+  background: var(--paper);
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.lrc-panel-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.lrc-editor-area {
+  width: 100%;
+  min-height: 220px;
+  padding: 12px;
+  border: var(--bw) solid var(--black);
+  background: var(--white);
+  color: var(--black);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.6;
+  resize: vertical;
+}
+
+.lrc-panel-actions {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
 /* ---------------- RESPONSIVE ---------------- */
 @media (max-width: 960px) {
   .flow-grid, .feature-strip, .theme-cards-grid, .specs-grid, .result-grid {
@@ -842,7 +1059,11 @@ body {
   .page-container { padding: 20px 14px 64px; }
   .navbar-inner { padding: 12px 14px; }
   .hero-card, .stage-card { padding: 24px 18px; box-shadow: 6px 6px 0 var(--black); }
-  .upload-pair, .track-bar, .custom-panel { grid-template-columns: 1fr; }
+  .upload-pair, .track-bar, .custom-panel, .mode-tabs { grid-template-columns: 1fr; }
+  .mode-tab { border-right: none; border-bottom: var(--bw) solid var(--black); }
+  .mode-tab:last-child { border-bottom: none; }
+  .track-result-card { grid-template-columns: 52px 1fr; }
+  .track-result-card > .btn { grid-column: 1 / -1; width: 100%; }
   .color-grid { grid-template-columns: repeat(2, 1fr); }
   .wizard-progress { grid-template-columns: 1fr; }
   .wiz-step { border-right: none; border-bottom: var(--bw) solid var(--black); }

@@ -66,6 +66,19 @@ export interface JobRecord {
   bpm_candidates: [number, number][];
   waveform?: number[];
   lyrics: { start: number; end: number; text: string }[];
+  lrc_text?: string;
+  lyrics_source?: "uploaded_lrc" | "cloud_asr" | "edited_lrc";
+  asr_meta?: {
+    model?: string;
+    detected_language?: string;
+    transcoded_for_asr?: boolean;
+  } | null;
+  audio_source?: {
+    type?: "local_upload" | "online";
+    source?: string;
+    track_id?: string;
+    audio_type?: string;
+  } | null;
   suggested_themes: ThemeOption[];
   theme_id: string | null;
   theme_name: string | null;
@@ -79,10 +92,55 @@ export interface JobRecord {
   error: string | null;
 }
 
+export interface OnlineMusicSourceInfo {
+  id: string;
+  name: string;
+  type: string;
+  ready: boolean;
+  note: string;
+}
+
+export interface OnlineMusicTrack {
+  source: string;
+  source_label: string;
+  track_id: string;
+  title: string;
+  artist: string;
+  album?: string;
+  duration: number;
+  full_track_duration?: number;
+  cover_url?: string;
+  preview_url?: string | null;
+  audio_type: string;
+  audio_badge: string;
+  license_note: string;
+  attribution_url?: string;
+  importable: boolean;
+  unavailable_reason?: string | null;
+}
+
+export interface OnlineMusicSearchResponse {
+  query: string;
+  source: string;
+  tracks: OnlineMusicTrack[];
+  warnings: string[];
+  sources: OnlineMusicSourceInfo[];
+}
+
 export interface HealthInfo {
   ok: boolean;
   llm_harness_enabled: boolean;
+  llm_protocol?: number;
+  llm_protocol_name?: string;
   llm_model: string;
+  features?: {
+    asr_enabled: boolean;
+    asr_ready: boolean;
+    asr_model: string | null;
+    asr_max_file_mb: number;
+    online_music_enabled: boolean;
+    online_music_sources: OnlineMusicSourceInfo[];
+  };
   limits: {
     max_upload_mb: number;
     max_duration_sec: number;
