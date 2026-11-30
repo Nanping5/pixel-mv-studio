@@ -298,9 +298,69 @@ def _search_itunes(query: str, limit: int = 8) -> tuple[list[dict[str, Any]], st
     return results, None
 
 
+def _build_jamendo_track_entry(
+    tid: str, title: str, artist: str, album: str, dur: float, cover: str,
+    dl_allowed: bool, dl_url: str, stream_preview: str, share_url: str, cc_url: str
+) -> dict[str, Any]:
+    parsed = urllib.parse.urlparse(dl_url) if dl_url else None
+    host_ok = bool(
+        parsed
+        and parsed.scheme == "https"
+        and parsed.hostname
+        and parsed.hostname.endswith("jamendo.com")
+    )
+
+    importable = True
+    unavailable_reason = None
+    if not dl_allowed or not host_ok:
+        importable = False
+        unavailable_reason = "按 Jamendo 服务条款，作者未开放该曲目的第三方下载权限"
+    elif dur > MAX_AUDIO_DURATION_SEC:
+        importable = False
+        unavailable_reason = f"时长 {int(dur)}s 超过系统上限（{int(MAX_AUDIO_DURATION_SEC)}s）"
+    elif dur < 8:
+        importable = False
+        unavailable_reason = "音频时长过短（< 8 秒）"
+
+    if importable:
+        _cache_put("jamendo", tid, {
+            "source": "jamendo",
+            "track_id": tid,
+            "title": title,
+            "artist": artist,
+            "download_url": dl_url,
+            "ext": ".mp3",
+            "audio_type": "full_cc",
+            "duration": dur,
+        })
+
+    return {
+        "source": "jamendo",
+        "source_label": "Jamendo CC 曲库",
+        "track_id": tid,
+        "title": title,
+        "artist": artist,
+        "album": album,
+        "duration": round(dur, 1),
+        "cover_url": cover,
+        "preview_url": stream_preview or None,
+        "audio_type": "full_cc",
+        "audio_badge": "完整版 · CC 开放授权",
+        "license_note": f"Creative Commons 授权（{cc_url or '详见 Jamendo 曲目页'}），请保留作者与 Jamendo 署名",
+        "attribution_url": share_url,
+        "importable": importable,
+        "unavailable_reason": unavailable_reason,
+    }
+
+
 def _search_jamendo(query: str, limit: int = 8) -> tuple[list[dict[str, Any]], str | None]:
     if not JAMENDO_CLIENT_ID:
         return [], None
+
+    results: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+
+    # 1. Primary endpoint: /v3.0/tracks/?search=...
     params = urllib.parse.urlencode({
         "client_id": JAMENDO_CLIENT_ID,
         "format": "json",
@@ -308,75 +368,84 @@ def _search_jamendo(query: str, limit: int = 8) -> tuple[list[dict[str, Any]], s
         "search": query,
         "audioformat": "mp32",
     })
-    url = f"https://api.jamendo.com/v3.0/tracks/?{params}"
     try:
-        data = _http_get_json(url)
+        data = _http_get_json(f"https://api.jamendo.com/v3.0/tracks/?{params}")
+        for item in (data.get("results") or []):
+            tid = str(item.get("id") or "").strip()
+            if not tid or tid in seen_ids:
+                continue
+            seen_ids.add(tid)
+            results.append(_build_jamendo_track_entry(
+                tid=tid,
+                title=str(item.get("name") or "Untitled").strip(),
+                artist=str(item.get("artist_name") or "Unknown Artist").strip(),
+                album=str(item.get("album_name") or "").strip(),
+                dur=float(item.get("duration") or 0),
+                cover=str(item.get("album_image") or item.get("image") or "").strip(),
+                dl_allowed=bool(item.get("audiodownload_allowed")),
+                dl_url=str(item.get("audiodownload") or "").strip(),
+                stream_preview=str(item.get("audio") or "").strip(),
+                share_url=str(item.get("shareurl") or f"https://www.jamendo.com/track/{tid}").strip(),
+                cc_url=str(item.get("license_ccurl") or "").strip(),
+            ))
     except Exception as exc:
         return [], f"Jamendo CC 曲库搜索暂不可用：{exc}"
 
-    results: list[dict[str, Any]] = []
-    for item in (data.get("results") or []):
-        tid = str(item.get("id") or "").strip()
-        if not tid:
-            continue
-        title = str(item.get("name") or "Untitled").strip()
-        artist = str(item.get("artist_name") or "Unknown Artist").strip()
-        album = str(item.get("album_name") or "").strip()
-        dur = float(item.get("duration") or 0)
-        cover = str(item.get("album_image") or item.get("image") or "").strip()
-        dl_allowed = bool(item.get("audiodownload_allowed"))
-        dl_url = str(item.get("audiodownload") or "").strip()
-        stream_preview = str(item.get("audio") or "").strip()
-        share_url = str(item.get("shareurl") or "https://www.jamendo.com").strip()
-        cc_url = str(item.get("license_ccurl") or "").strip()
+    # 2. Fallback: Jamendo's /tracks fulltext index occasionally returns 0 on free apps;
+    #    query /albums/tracks and /artists/tracks using namesearch (>= 2 chars) to retrieve real CC tracks.
+    if len(results) < limit:
+        token = query.strip()
+        # Use first meaningful word if multi-word phrase returned nothing
+        tokens_to_try = [token]
+        words = [w for w in re.split(r"\s+", token) if len(w) >= 2]
+        if len(words) > 1:
+            tokens_to_try.append(words[0])
 
-        parsed = urllib.parse.urlparse(dl_url) if dl_url else None
-        host_ok = bool(
-            parsed
-            and parsed.scheme == "https"
-            and parsed.hostname
-            and parsed.hostname.endswith("jamendo.com")
-        )
+        for kw in tokens_to_try:
+            if len(kw) < 2 or len(results) >= limit:
+                continue
+            for ep in ("albums/tracks", "artists/tracks"):
+                if len(results) >= limit:
+                    break
+                ep_params = urllib.parse.urlencode({
+                    "client_id": JAMENDO_CLIENT_ID,
+                    "format": "json",
+                    "namesearch": kw,
+                    "limit": 4,
+                    "audioformat": "mp32",
+                })
+                try:
+                    fb = _http_get_json(f"https://api.jamendo.com/v3.0/{ep}/?{ep_params}")
+                except Exception:
+                    continue
+                for group in (fb.get("results") or []):
+                    g_artist = str(group.get("artist_name") or group.get("name") or "Unknown Artist").strip()
+                    g_album = str(group.get("name") or "").strip() if ep == "albums/tracks" else ""
+                    g_cover = str(group.get("image") or "").strip()
+                    for tr in (group.get("tracks") or [])[:3]:
+                        tid = str(tr.get("id") or "").strip()
+                        if not tid or tid in seen_ids:
+                            continue
+                        seen_ids.add(tid)
+                        results.append(_build_jamendo_track_entry(
+                            tid=tid,
+                            title=str(tr.get("name") or "Untitled").strip(),
+                            artist=g_artist,
+                            album=str(tr.get("album_name") or g_album).strip(),
+                            dur=float(tr.get("duration") or 0),
+                            cover=str(tr.get("album_image") or tr.get("image") or g_cover).strip(),
+                            dl_allowed=bool(tr.get("audiodownload_allowed")),
+                            dl_url=str(tr.get("audiodownload") or "").strip(),
+                            stream_preview=str(tr.get("audio") or "").strip(),
+                            share_url=f"https://www.jamendo.com/track/{tid}",
+                            cc_url=str(tr.get("license_ccurl") or "").strip(),
+                        ))
+                        if len(results) >= limit:
+                            break
+            if results:
+                break
 
-        importable = True
-        unavailable_reason = None
-        if not dl_allowed or not host_ok:
-            importable = False
-            unavailable_reason = "按 Jamendo 服务条款，作者未开放该曲目的第三方下载权限"
-        elif dur > MAX_AUDIO_DURATION_SEC:
-            importable = False
-            unavailable_reason = f"时长 {int(dur)}s 超过系统上限（{int(MAX_AUDIO_DURATION_SEC)}s）"
-
-        if importable:
-            _cache_put("jamendo", tid, {
-                "source": "jamendo",
-                "track_id": tid,
-                "title": title,
-                "artist": artist,
-                "download_url": dl_url,
-                "ext": ".mp3",
-                "audio_type": "full_cc",
-                "duration": dur,
-            })
-
-        results.append({
-            "source": "jamendo",
-            "source_label": "Jamendo CC 曲库",
-            "track_id": tid,
-            "title": title,
-            "artist": artist,
-            "album": album,
-            "duration": round(dur, 1),
-            "cover_url": cover,
-            "preview_url": stream_preview or None,
-            "audio_type": "full_cc",
-            "audio_badge": "完整版 · CC 开放授权",
-            "license_note": f"Creative Commons 授权（{cc_url or '详见 Jamendo 曲目页'}），请保留作者与 Jamendo 署名",
-            "attribution_url": share_url,
-            "importable": importable,
-            "unavailable_reason": unavailable_reason,
-        })
-    return results, None
+    return results[:limit], None
 
 
 def search_online_music(query: str, source: str = "all", limit: int = 8) -> dict[str, Any]:
@@ -471,9 +540,6 @@ def fetch_online_track_audio(source: str, track_id: str) -> tuple[str, bytes, di
                 _assert_safe_public_https_url(final_url)
 
             ctype = (resp.headers.get("Content-Type") or "").lower()
-            if ctype and not any(tok in ctype for tok in ("audio/", "application/octet-stream", "binary/octet-stream", "video/mp4")):
-                raise RuntimeError(f"音乐来源返回的不是有效音频流（Content-Type: {ctype}），可能受版权或地区限制。")
-
             clen = resp.headers.get("Content-Length")
             if clen and clen.isdigit() and int(clen) > max_bytes:
                 raise ValueError(f"在线音频文件超过系统上限（最大 {MAX_UPLOAD_MB} MB），请更换较短曲目或本地裁剪后上传。")
@@ -500,8 +566,24 @@ def fetch_online_track_audio(source: str, track_id: str) -> tuple[str, bytes, di
     if len(buf) < 4096:
         raise RuntimeError("获取到的在线音频数据为空或不完整，无法导入。请更换曲目或使用本地上传。")
 
+    # Validate audio magic bytes (some CDNs such as Jamendo return audio bytes with text/html headers)
+    head = bytes(buf[:32])
+    head_low = head.lstrip().lower()
+    if head_low.startswith((b"<!doctype", b"<html", b"<?xml", b"{")):
+        raise RuntimeError("音乐来源返回了网页或错误信息而非音频流，可能受版权或地区限制，请更换曲目或使用本地上传。")
+
     ext = cached.get("ext") or ".mp3"
-    if "mp4" in ctype or "m4a" in ctype:
+    if head[:3] == b"ID3" or (len(head) >= 2 and head[0] == 0xFF and (head[1] & 0xE0) == 0xE0):
+        ext = ".mp3"
+    elif b"ftyp" in head[:16]:
+        ext = ".m4a"
+    elif head[:4] == b"fLaC":
+        ext = ".flac"
+    elif head[:4] == b"OggS":
+        ext = ".ogg"
+    elif head[:4] == b"RIFF":
+        ext = ".wav"
+    elif "mp4" in ctype or "m4a" in ctype:
         ext = ".m4a"
     elif "mpeg" in ctype:
         ext = ".mp3"

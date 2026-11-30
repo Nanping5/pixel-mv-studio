@@ -28,10 +28,11 @@ from .config import (
 from .harness import _build_ssl_context
 
 
-# Common Whisper hallucination phrases on instrumental intros/outros
+# Common Whisper hallucination phrases on instrumental intros/outros (EN & ZH music credits/subtitles)
 _HALLUCINATION_RE = re.compile(
     r"^(thank you for watching|thanks for watching|subscribe|subtitles by|amara\.org|"
-    r"字幕由|请不吝点赞|感谢观看|谢谢观看|由.*提供字幕|mbc|www\.)\b",
+    r"字幕由|请不吝点赞|感谢观看|谢谢观看|由.*提供字幕|mbc|www\.|"
+    r"(?:作词|作曲|编曲|词曲|填词|谱曲|演唱|原唱|翻唱|制作|监制|混音|母带|字幕|歌词|鸣谢|出品|发行)(?:\s+|[:：]|$))",
     re.IGNORECASE,
 )
 
@@ -60,26 +61,44 @@ def _segments_to_lrc(segments: list[dict], duration: float) -> str:
     cleaned: list[tuple[float, str]] = []
     last_txt = ""
     last_t = -10.0
+    repeat_streak = 0
 
     for seg in segments:
         txt = re.sub(r"\s+", " ", str(seg.get("text") or "")).strip()
         if not txt:
             continue
-        # Drop pure punctuation or obvious Whisper silence hallucinations
+        # Drop pure punctuation or obvious Whisper silence/music-credit hallucinations
         if re.fullmatch(r"[\s.,!?;:…—\-♪♫~·。，！？；：]+", txt):
             continue
         if _HALLUCINATION_RE.search(txt):
             continue
         no_speech = seg.get("no_speech_prob")
-        if isinstance(no_speech, (int, float)) and no_speech > 0.85:
+        avg_logprob = seg.get("avg_logprob")
+        comp_ratio = seg.get("compression_ratio")
+        if isinstance(no_speech, (int, float)) and no_speech > 0.80:
+            continue
+        if isinstance(comp_ratio, (int, float)) and comp_ratio > 2.45:
+            continue
+        if (
+            isinstance(no_speech, (int, float)) and no_speech > 0.45
+            and isinstance(avg_logprob, (int, float)) and avg_logprob < -1.15
+        ):
             continue
 
         st = max(0.0, float(seg.get("start", 0.0)))
         if duration > 0 and st >= duration - 0.15:
             continue
-        # Deduplicate repeated phantom loops within 1.5s
-        if txt == last_txt and (st - last_t) < 1.5:
+
+        # Suppress Whisper phantom repetition loops on instrumental sections (same text repeating every 1-6s)
+        if txt == last_txt and (st - last_t) < 6.0:
+            repeat_streak += 1
+            if repeat_streak >= 2 and cleaned and cleaned[-1][1] == txt:
+                # 3+ identical consecutive loops in rapid succession indicates a pure hallucination loop
+                cleaned.pop()
+            last_t = st
             continue
+
+        repeat_streak = 0
         if st <= last_t:
             st = round(last_t + 0.12, 2)
         cleaned.append((st, txt))
