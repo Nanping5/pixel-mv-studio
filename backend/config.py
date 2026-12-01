@@ -64,6 +64,7 @@ ASR_MODEL = os.environ.get("ASR_MODEL", "whisper-large-v3-turbo").strip()
 ASR_LANGUAGE = os.environ.get("ASR_LANGUAGE", "").strip()  # Empty = auto-detect
 ASR_TIMEOUT_SEC = float(os.environ.get("ASR_TIMEOUT_SEC", "120"))
 ASR_MAX_FILE_MB = float(os.environ.get("ASR_MAX_FILE_MB", "24"))  # Stay below Groq 25MB free-tier cap
+ASR_PROXY = os.environ.get("ASR_PROXY", "").strip()  # Optional HTTP/HTTPS proxy solely for ASR (e.g. http://127.0.0.1:7890)
 ASR_READY = bool(ASR_ENABLED and ASR_API_KEY)
 
 # Optional Online Music Search & Import (independently toggleable; legal ToS-compliant sources only)

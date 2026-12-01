@@ -125,6 +125,7 @@ docker compose up -d --build
 | `ASR_MODEL` | `whisper-large-v3-turbo` | 云端 ASR 模型名称 |
 | `ASR_LANGUAGE` | 空（自动检测） | 可选指定识别语种（如 `zh` / `en`） |
 | `ASR_MAX_FILE_MB` | `24` | 发送给云端 ASR 的单文件上限（超过时自动在服务端临时压缩转码识别，保留原音频渲染） |
+| `ASR_PROXY` | 空（可选） | 仅为云端 ASR 指定独立 HTTP/HTTPS 代理（如 `http://127.0.0.1:7890`），用于解决受限地区或机房 IP 访问 Groq 返回 403，不影响 LLM 直连 |
 | `ONLINE_MUSIC_ENABLED` | `true` | 是否启用在线音乐搜索与导入（可独立关闭，不影响本地上传） |
 | `ONLINE_MUSIC_SOURCES` | `audius,itunes,jamendo` | 启用的合法音乐来源列表 |
 | `JAMENDO_CLIENT_ID` | 可选 | 免费申请的 Jamendo v3 `client_id`（配置后自动激活 CC 授权完整曲库） |

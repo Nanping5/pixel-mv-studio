@@ -7,6 +7,7 @@ OpenAI-compatible cloud ASR endpoint without code changes.
 """
 
 from pathlib import Path
+from typing import Any
 import json
 import re
 import subprocess
@@ -23,6 +24,7 @@ from .config import (
     ASR_LANGUAGE,
     ASR_MAX_FILE_MB,
     ASR_MODEL,
+    ASR_PROXY,
     ASR_TIMEOUT_SEC,
 )
 from .harness import _build_ssl_context
@@ -223,18 +225,38 @@ def transcribe_audio_to_lrc(
             headers={
                 "Authorization": f"Bearer {eff_key}",
                 "Content-Type": content_type,
-                "User-Agent": "PixelMVStudio/1.0",
+                "Accept": "application/json",
+                "User-Agent": "OpenAI/Python 1.50.0",
             },
             method="POST",
         )
         ctx = _build_ssl_context()
+        handlers: list[Any] = [urllib.request.HTTPSHandler(context=ctx)]
+        if ASR_PROXY:
+            handlers.insert(0, urllib.request.ProxyHandler({"http": ASR_PROXY, "https": ASR_PROXY}))
+        opener = urllib.request.build_opener(*handlers)
         try:
-            with urllib.request.urlopen(req, timeout=max(30.0, ASR_TIMEOUT_SEC), context=ctx) as resp:
+            with opener.open(req, timeout=max(30.0, ASR_TIMEOUT_SEC)) as resp:
                 raw_resp = resp.read().decode("utf-8", errors="replace")
         except urllib.error.HTTPError as he:
-            detail = he.read().decode("utf-8", errors="replace")[:350]
+            detail = he.read().decode("utf-8", errors="replace")[:400]
+            low = detail.lower()
             if he.code == 401:
                 raise RuntimeError("云端 ASR 鉴权失败（HTTP 401）：请检查后端 .env 中的 ASR_API_KEY 是否正确有效。")
+            if he.code == 403:
+                if "1010" in low:
+                    raise RuntimeError(
+                        "云端 ASR 被 Cloudflare 拦截（HTTP 403 / Error 1010）：请求客户端签名被拒绝，请检查代理或中转网关配置。"
+                    )
+                if any(k in low for k in ("permission", "model_permission", "organization")):
+                    raise RuntimeError(
+                        f"云端 ASR 模型权限受限（HTTP 403）：请在服务商控制台检查模型 `{eff_model}` 访问权限。详情：{detail[:180]}"
+                    )
+                raise RuntimeError(
+                    "云端 ASR 拒绝访问（HTTP 403）：当前服务器出口 IP 可能位于 Groq/Cloudflare 受限地区（如中国大陆、香港或受限机房 IP）。"
+                    "解决方式：① 在 .env 配置 ASR_PROXY（受支持地区 HTTP 代理，如美/日/新节点）；"
+                    "② 将 ASR_BASE_URL 切换为可直连的兼容端点；③ 直接上传本地 .LRC 歌词文件。"
+                )
             if he.code == 413:
                 raise ValueError(f"音频文件超过云端 ASR 单文件大小限制（HTTP 413）：{detail}")
             if he.code == 429:
